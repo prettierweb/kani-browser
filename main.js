@@ -2164,6 +2164,7 @@ function deleteWs(id) {
   if (was.isolated) {
     const ses = session.fromPartition('persist:kani-ws-' + id);
     boxes.delete(id);
+    pass.forget(ses); // its extension host and its copy of the store extensions go too
     ses.setProxy({ mode: 'system' }).catch(() => {});
     setTimeout(() => (ses.clearStorageData().catch(() => {}), ses.clearCache().catch(() => {})), 500);
   }

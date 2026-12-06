@@ -354,12 +354,17 @@ function popupLostFocus() {
     }, 25);
     return;
   }
+  // Clicking the popup's own icon to close it moves focus to the UI first, which lands here; the click that
+  // follows must not open it again (openExtensionPopup reads this).
+  lostAt = { id: pvInfo && pvInfo.id, at: Date.now() };
   closePopup();
 }
+let lostAt = { id: null, at: 0 };
 
 function closePopup() {
   const view = pv;
   const parent = pvWin;
+  unhookWin(parent);
   pv = null;
   pvWin = null;
   pvInfo = null;
@@ -375,16 +380,27 @@ function closePopup() {
   } catch {}
 }
 
+// Whichever Kani window holds the popup: follow its resizes, and when it closes take the view's page with it
+// (a WebContentsView's page outlives its window unless it is closed by hand).
+function unhookWin(w) {
+  if (!w || w.isDestroyed()) return;
+  w.off('resize', placePopup);
+  w.off('closed', closePopup);
+}
 function makePopupView(win, popupSes) {
   closePopup();
   pvWin = win;
+  win.on('resize', placePopup);
+  win.on('closed', closePopup);
   pv = new WebContentsView({
     // The popup must be in the same session as the extension host that owns it, or its chrome-extension:// page
     // can not load (a container's SponsorBlock popup belongs to the container's session).
     webPreferences: { session: popupSes || ses, sandbox: true, contextIsolation: true, nodeIntegration: false, enablePreferredSizeMode: true },
   });
-  // An opaque background hides a view's own page on this NVIDIA/Wayland set-up (see DEV-NOTES).
-  pv.setBackgroundColor('#00000000');
+  // An opaque background hides a view's own page on this NVIDIA/Wayland set-up (see DEV-NOTES). Everywhere else a
+  // popup gets the white a browser gives it: most popups have no background of their own, and over Clear's glass
+  // a clear view would leave the extension's text on whatever is behind the window.
+  pv.setBackgroundColor(process.platform === 'linux' ? '#00000000' : '#ffffff');
   win.contentView.addChildView(pv);
   // A page that sizes itself to the viewport (SponsorBlock's `max-width: 100%`) would lock in a tiny width if the
   // view started at 0; give it the browser's popup maximum until it reports its own size.
@@ -428,6 +444,7 @@ function makePopupView(win, popupSes) {
   });
   wc.on('destroyed', () => {
     if (pv !== view) return;
+    unhookWin(win);
     try {
       if (!win.isDestroyed()) win.contentView.removeChildView(view);
     } catch {}
@@ -445,6 +462,7 @@ function openExtensionPopup(id, tabId, rect, win, inst) {
     closePopup(); // the same icon again closes it, like a browser
     return true;
   }
+  if (lostAt.id === id && Date.now() - lostAt.at < 400) return true; // that click already closed it (popupLostFocus)
   if (pvInfo) closePopup(); // another action's click closes the open popup
   const url = popupUrlFor(id, tabId, inst);
   if (!url) return false;
@@ -646,17 +664,36 @@ function matchesPattern(pattern, url) {
 }
 // A tab that existed before its session's extensions loaded (a restored container tab) gets one reload, because
 // its content script should have been there from the first byte. Only pages an extension actually matches.
+// Only tabs (a panel such as Claude's or Mail's is in the same session and may hold a half-written message), and
+// never a page with something typed in it: a reload would lose it, and a page that guards it would put up the
+// blocking "Leave this page?" box.
+const DIRTY = `(() => {
+  const a = document.activeElement;
+  if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return true;
+  for (const el of document.querySelectorAll('textarea, input')) {
+    if (el.type === 'hidden' || el.type === 'submit' || el.type === 'button') continue;
+    if (el.value !== el.defaultValue || ((el.type === 'checkbox' || el.type === 'radio') && el.checked !== el.defaultChecked)) return true;
+  }
+  return false;
+})()`;
 function catchUp(inst) {
+  const list = inst.preexisting || [];
+  inst.preexisting = new Set(); // once per session; nothing here may hold on to closed tabs
   const patterns = contentPatterns(inst.ses);
   if (!patterns.length) return;
-  for (const wc of inst.preexisting || []) {
+  for (const wc of list) {
     try {
-      if (!wc || wc.isDestroyed()) continue;
+      if (!wc || wc.isDestroyed() || !wc.__kaniExtAdded || wc.__kaniExtReload) continue;
       const url = wc.getURL();
       if (!/^https?:/i.test(url) || !patterns.some((p) => matchesPattern(p, url))) continue;
-      if (wc.__kaniExtReload) continue;
       wc.__kaniExtReload = true;
-      wc.reload();
+      const ask = wc.executeJavaScript(DIRTY, false);
+      const late = new Promise((r) => setTimeout(() => r(true), 1500)); // a page that does not answer is left alone
+      Promise.race([ask, late])
+        .then((dirty) => {
+          if (dirty === false && !wc.isDestroyed() && wc.getURL() === url) wc.reload();
+        })
+        .catch(() => {});
     } catch {}
   }
 }
@@ -736,6 +773,26 @@ function ensure(session) {
   return bringUp(session);
 }
 
+// A container was removed: its extensions are unloaded (their workers stop) and its host is let go, so a later
+// store install is not copied into a session nobody uses any more.
+function forget(session) {
+  waiting.delete(session);
+  const rec = extra.get(session);
+  if (!rec) return;
+  extra.delete(session);
+  if (pvInfo && pvInfo.inst === rec) closePopup();
+  Promise.resolve(rec.ready)
+    .catch(() => {})
+    .then(() => {
+      for (const e of allExtensionsIn(session)) {
+        try {
+          loaderOf(session).removeExtension(e.id);
+        } catch {}
+      }
+      if (host && host.changed) host.changed();
+    });
+}
+
 async function init(shared, impl) {
   host = impl;
   ses = shared;
@@ -758,16 +815,8 @@ async function init(shared, impl) {
   try {
     pinst.preexisting = new Set(webContents.getAllWebContents().filter((w) => w.session === shared));
   } catch {}
-  // The popup is a view inside this window: follow a resize and close when the window goes away. Focus loss is
-  // handled by the view's own webContents below.
-  const w = impl.getWindow && impl.getWindow();
-  if (w && !w.isDestroyed() && !w.__kaniPopupHooked) {
-    w.__kaniPopupHooked = true;
-    // No 'blur' here: on Wayland focusing the popup view makes the window report a blur (DEV-NOTES §4). The view's
-    // own webContents blur still closes the popup when focus really moves away.
-    w.on('resize', placePopup);
-    w.on('closed', closePopup);
-  }
+  // The popup's window is hooked when the popup opens (makePopupView). No window 'blur': on Wayland focusing the
+  // popup view makes the window report a blur (DEV-NOTES §4); the view's own blur closes it.
   // After the library's preload: make `browser` the same completed API as `chrome` (see pass-preload.js).
   for (const type of ['frame', 'service-worker']) ses.registerPreloadScript({ id: 'kani-pass-' + type, type, filePath: path.join(__dirname, 'pass-preload.js') });
   if (process.env.KANI_DEBUG) ses.serviceWorkers.on('console-message', (_e, m) => console.log('pass worker:', m.level, m.message, m.sourceUrl + ':' + m.lineNumber));
@@ -779,15 +828,11 @@ async function init(shared, impl) {
       s = t.wc.session;
     } catch {}
     if (!s) continue;
+    // ensure() makes a container's host at once (its extensions follow): the tab is told now, before that
+    // session's catch-up reload looks for tabs it knows.
+    if (s !== ses) ensure(s).catch(() => {});
     const rec = s === ses ? pinst : extra.get(s);
     if (rec && rec.api) addTabTo(rec, t.wc, t.win);
-    else if (s !== ses)
-      ensure(s)
-        .then(() => {
-          const r = extra.get(s);
-          if (r && r.api && t.wc && !t.wc.isDestroyed()) addTabTo(r, t.wc, t.win);
-        })
-        .catch(() => {});
   }
   earlyTabs.clear();
   if (earlyActive && !earlyActive.isDestroyed()) selectTab(earlyActive);
@@ -857,12 +902,9 @@ const addTab = (wc, win) => {
     earlyTabs.add({ wc, win });
     return;
   }
-  ensure(s)
-    .then(() => {
-      const r = s === ses ? pinst : extra.get(s);
-      if (r && !wc.isDestroyed()) addTabTo(r, wc, win);
-    })
-    .catch(() => {});
+  ensure(s).catch(() => {}); // a container's host exists as soon as this returns; its extensions load after
+  const r = s === ses ? pinst : extra.get(s);
+  if (r && r.api) addTabTo(r, wc, win);
 };
 const selectTab = (wc) => {
   if (wc !== activeWc) closePopup(); // a popup belongs to the tab it was opened on
@@ -970,4 +1012,4 @@ function openPopup(win, test) {
   popup.loadURL(`chrome-extension://${ID}/popup.html`);
 }
 
-module.exports = { init, ensure, loaded, addTab, selectTab, openPopup, bar, activate, extension, status: () => info, id: ID, popupWc: () => (popup && !popup.isDestroyed() ? popup.webContents : null) };
+module.exports = { init, ensure, forget, loaded, addTab, selectTab, openPopup, bar, activate, extension, status: () => info, id: ID, popupWc: () => (popup && !popup.isDestroyed() ? popup.webContents : null) };
