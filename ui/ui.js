@@ -1024,6 +1024,15 @@ function mbNode(n, path) {
     n.children ? ico('chev') : null,
   );
   el.onclick = n.children ? () => mbFolderMenu(n, el) : (e) => mbOpenMark(n.url, e);
+  if (!n.children && n.url) {
+    el.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+    el.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openBg(n.url);
+    });
+  }
   onMenu(el, () => mbMenu(n, path, el));
   return el;
 }
