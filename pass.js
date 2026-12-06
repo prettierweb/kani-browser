@@ -1,6 +1,6 @@
 // Proton Pass. The extension is copied from Vivaldi's install (code only, no vault, no logins)
 // into this app's own profile, then loaded like any Chrome extension. You sign in fresh.
-const { BrowserWindow, app, nativeImage } = require('electron');
+const { BrowserWindow, WebContentsView, app, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -15,6 +15,15 @@ let activeWc = null; // the tab in front, for an extension whose icon or action 
 let builtinPath = null; // Proton Pass copied from Vivaldi: it has its own toolbar button, so it is not listed twice
 const earlyTabs = new Set(); // tabs made before the extension API was ready (the UI can restore before pass.init)
 let earlyActive = null;
+// An action popup is drawn inside Kani's window (Linux/Wayland cannot place a top-level window at an icon, and a
+// child window can end up on another monitor). One popup is open at a time; `pvInfo` is the action it belongs to.
+let pv = null;
+let pvWin = null;
+let pvInfo = null; // { id, tabId, anchor: { x, y, width, height }, rightGap }
+let pvSize = { width: 360, height: 300 };
+let pvVisible = false;
+let pvShownAt = 0;
+let pvWanted = 0;
 // True while we are the one telling the extension system about tabs, so it does not echo back.
 let telling = false;
 
@@ -197,6 +206,242 @@ function fitPopup(popup) {
   setTimeout(fit, 1800);
 }
 
+/* ---------- action popups: drawn inside the window, flush under the icon ---------- */
+
+// On Linux/Wayland a client cannot place a top-level window and Electron's idea of where the window is goes stale
+// after the compositor moves it, so electron-chrome-extensions' own popup window can open on another monitor.
+// Kani's menus are views inside the window for the same reason; action popups now are too. The rect the UI sends is
+// window-relative, which is also what contentView.setBounds wants, so no screen position is involved at all.
+const POPUP_MAX = { width: 800, height: 600 };
+
+// The popup URL for this action, or null when the library cannot say (then it makes the call). An empty string is a
+// real answer: the action has no popup and wants browserAction.onClicked instead.
+function popupUrlFor(id, tabId) {
+  const ba = api && api.api && api.api.browserAction;
+  if (!ba || typeof ba.getPopupUrl !== 'function') return null;
+  try {
+    let tab = tabId;
+    if (!Number.isInteger(tab) || tab <= 0) tab = (ba.getState() || {}).activeTabId;
+    return ba.getPopupUrl(id, tab) || '';
+  } catch {
+    return null;
+  }
+}
+
+function popupClamp(win, id, width, height) {
+  const b = win.getContentBounds();
+  const capW = Math.max(25, b.width - 8);
+  const capH = Math.max(25, b.height - 8);
+  const min = id === ID ? POPUP_SIZE : { width: 25, height: 25 };
+  const max = id === ID ? POPUP_SIZE : POPUP_MAX;
+  let w = Math.round(+width || 0) || 360;
+  let h = Math.round(+height || 0) || 300;
+  w = Math.max(25, Math.min(Math.max(w, min.width), max.width, capW));
+  h = Math.max(25, Math.min(Math.max(h, min.height), max.height, capH));
+  return { width: w, height: h };
+}
+
+// Right edge stays under the icon's right edge as the window is resized; the top is the icon's bottom, no gap.
+function placePopup() {
+  if (!pv || !pvWin || pvWin.isDestroyed() || !pvInfo) return;
+  const b = pvWin.getContentBounds();
+  const size = popupClamp(pvWin, pvInfo.id, pvSize.width, pvSize.height);
+  const { anchor, rightGap } = pvInfo;
+  let x = b.width - rightGap - size.width;
+  let y = anchor.y + anchor.height;
+  // A bar at the bottom of the window opens the popup upward instead of off the edge.
+  if (y + size.height > b.height - 4) y = anchor.y - size.height;
+  x = Math.max(4, Math.min(x, b.width - size.width - 4));
+  y = Math.max(4, Math.min(y, b.height - size.height - 4));
+  try {
+    pvWin.contentView.removeChildView(pv);
+  } catch {}
+  try {
+    pvWin.contentView.addChildView(pv);
+  } catch {}
+  pv.setBounds({ x: Math.round(x), y: Math.round(y), ...size });
+  pvSize = size;
+}
+
+function showPopup() {
+  if (!pv || pv.webContents.isDestroyed()) return;
+  placePopup();
+  if (!pvVisible) {
+    pv.setVisible(true);
+    pvVisible = true;
+    pvShownAt = Date.now();
+    pvWanted = 0;
+  }
+  setTimeout(() => {
+    if (pv && !pv.webContents.isDestroyed()) pv.webContents.focus();
+  }, 0);
+}
+
+function measurePopup() {
+  if (!pv || pv.webContents.isDestroyed() || !pvInfo) return;
+  pv.webContents.executeJavaScript(`(() => {
+    const b = document.body;
+    if (!b) return { width: 0, height: 0 };
+    const r = b.getBoundingClientRect();
+    const s = getComputedStyle(b);
+    const mx = (parseFloat(s.marginLeft) || 0) + (parseFloat(s.marginRight) || 0);
+    const my = (parseFloat(s.marginTop) || 0) + (parseFloat(s.marginBottom) || 0);
+    // Body width/height is the popup's size. scrollWidth/scrollHeight report the viewport Kani gave the hidden view
+    // (800 × 600), which a page with max-width: 100% would otherwise keep forever.
+    return {
+      width: Math.ceil(Math.max(r.width, b.offsetWidth) + mx),
+      height: Math.ceil(Math.max(r.height, b.offsetHeight) + my),
+    };
+  })()`).then((size) => {
+    if (!pv || !pvInfo || !size || !(size.width > 0) || !(size.height > 0)) return;
+    pvSize = popupClamp(pvWin, pvInfo.id, size.width, size.height);
+    showPopup();
+  }).catch(() => {});
+}
+
+// The popup may close because the click that opened it is still finishing; take the focus back once instead of
+// treating that as a click outside. This is the same grace the menus use (menu.js lostFocus).
+function popupLostFocus() {
+  if (!pv || !pvVisible) return;
+  if (Date.now() - pvShownAt < 450 && pvWanted < 4) {
+    pvWanted++;
+    setTimeout(() => {
+      if (pv && !pv.webContents.isDestroyed()) pv.webContents.focus();
+    }, 25);
+    return;
+  }
+  closePopup();
+}
+
+function closePopup() {
+  const view = pv;
+  const parent = pvWin;
+  pv = null;
+  pvWin = null;
+  pvInfo = null;
+  pvVisible = false;
+  pvShownAt = 0;
+  pvWanted = 0;
+  if (!view) return;
+  try {
+    if (parent && !parent.isDestroyed()) parent.contentView.removeChildView(view);
+  } catch {}
+  try {
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  } catch {}
+}
+
+function makePopupView(win) {
+  closePopup();
+  pvWin = win;
+  pv = new WebContentsView({
+    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, enablePreferredSizeMode: true },
+  });
+  // An opaque background hides a view's own page on this NVIDIA/Wayland set-up (see DEV-NOTES).
+  pv.setBackgroundColor('#00000000');
+  win.contentView.addChildView(pv);
+  // A page that sizes itself to the viewport (SponsorBlock's `max-width: 100%`) would lock in a tiny width if the
+  // view started at 0; give it the browser's popup maximum until it reports its own size.
+  pv.setBounds({ x: 0, y: 0, width: POPUP_MAX.width, height: POPUP_MAX.height });
+  pv.setVisible(false);
+  const view = pv;
+  const wc = pv.webContents;
+  // Links a popup opens become ordinary tabs, like the Proton Pass panel. No web page may take the popup over.
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && host) host.createTab(url, true);
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (e, url) => {
+    if (pvInfo && url.startsWith(`chrome-extension://${pvInfo.id}/`)) return;
+    e.preventDefault();
+    if (/^https?:\/\//i.test(url) && host) host.createTab(url, true);
+  });
+  wc.on('before-input-event', (_e, input) => input.type === 'keyDown' && input.key === 'Escape' && closePopup());
+  wc.on('blur', popupLostFocus);
+  wc.on('preferred-size-changed', (_e, size) => {
+    if (!pv || !pvInfo || !size || size.width < 25 || size.height < 25) return;
+    pvSize = popupClamp(pvWin, pvInfo.id, size.width, size.height);
+    // Before the page has loaded these can be a half-laid-out guess (SponsorBlock briefly says 176 px wide);
+    // wait for the measured size below before showing, then follow real resizes.
+    if (pvVisible) placePopup();
+  });
+  // Electron can report a tiny preferred size before layout; measure the page once it has loaded and keep checking
+  // briefly (the bug fitPopup above works around for the library's own window).
+  wc.on('did-finish-load', () => {
+    setTimeout(measurePopup, 0);
+    setTimeout(measurePopup, 100);
+    setTimeout(measurePopup, 350);
+    setTimeout(() => {
+      if (pv && !pvVisible) showPopup();
+    }, 700);
+  });
+  wc.on('did-fail-load', (_e, code, desc, url) => {
+    if (code === -3) return; // ERR_ABORTED: a later load replaced this one
+    if (process.env.KANI_DEBUG) console.log('pass popup failed load:', code, desc, url);
+    closePopup();
+  });
+  wc.on('destroyed', () => {
+    if (pv !== view) return;
+    try {
+      if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    } catch {}
+    pv = null;
+    pvWin = null;
+    pvInfo = null;
+    pvVisible = false;
+  });
+}
+
+// True when the click was an action popup and Kani has shown it; false means "let the library dispatch onClicked".
+function openExtensionPopup(id, tabId, rect, win) {
+  if (!win || win.isDestroyed()) return false;
+  if (pvInfo && pvInfo.id === id) {
+    closePopup(); // the same icon again closes it, like a browser
+    return true;
+  }
+  if (pvInfo) closePopup(); // another action's click closes the open popup
+  const url = popupUrlFor(id, tabId);
+  if (!url) return false;
+  if (popup && !popup.isDestroyed()) popup.close(); // the Proton Pass panel and an action popup do not stack
+  makePopupView(win);
+  const b = win.getContentBounds();
+  const r = rect && typeof rect === 'object' ? rect : { x: b.width - 40, y: 0, width: 32, height: 36 };
+  const anchor = {
+    x: Math.max(0, Math.min(b.width, +r.x || 0)),
+    y: Math.max(0, Math.min(b.height, +r.y || 0)),
+    width: Math.max(0, +r.width || 0),
+    height: Math.max(0, +r.height || 0),
+  };
+  pvInfo = { id, tabId, anchor, rightGap: Math.max(0, b.width - (anchor.x + anchor.width)) };
+  pvSize = id === ID ? { ...POPUP_SIZE } : { ...POPUP_MAX, height: 300 };
+  try {
+    pv.webContents.loadURL(url);
+  } catch {
+    closePopup();
+    return false;
+  }
+  return true;
+}
+
+// An extension may call chrome.action.openPopup() itself, and then the library makes its own off-window popup.
+// Move that request into Kani's window instead of letting it land somewhere else.
+function adoptPopup(p) {
+  try {
+    const win = p && p.parent;
+    const id = p && p.extensionId;
+    if (!win || win.isDestroyed() || !id) return false;
+    if (pvInfo && pvInfo.id === id) {
+      p.destroy();
+      return true;
+    }
+    const ok = openExtensionPopup(id, undefined, p.anchorRect, win);
+    if (ok) p.destroy();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 // A store extension's background service worker is what answers its API proxy and its messages. Electron can start
 // it a moment too early (the "Failed to start worker" warning), so try again until it is there; see init below.
 async function ensureWorker(id) {
@@ -215,13 +460,18 @@ async function ensureWorker(id) {
 }
 
 // What a click on a toolbar button means to the extension: its popup, or browserAction.onClicked.
-async function activate(id, tabId, rect) {
+async function activate(id, tabId, rect, win) {
   if (!api || !api.api) return false;
-  // The popup's api-proxy requests are answered by the worker; have it up before the popup asks.
+  // Start the worker in the background: a popup must not wait on it. Proton Pass needs it for its API requests, but
+  // it can come up while the page loads, and an extension whose worker never starts (SponsorBlock) used to hold the
+  // popup for the full retry loop (~2.2 s) before anything appeared.
   const loaded = allExtensions().find((x) => x.id === id);
-  if (loaded && loaded.manifest && loaded.manifest.background && loaded.manifest.background.service_worker) await ensureWorker(id);
+  if (loaded && loaded.manifest && loaded.manifest.background && loaded.manifest.background.service_worker)
+    ensureWorker(id).catch(() => {});
   // `null` compares >= 0, so the library would look up tab null and fail; no tab means "the active one".
   const target = Number.isInteger(tabId) && tabId > 0 ? tabId : undefined;
+  const parent = win && !win.isDestroyed() ? win : host && host.getWindow ? host.getWindow() : null;
+  if (parent && openExtensionPopup(id, target, rect || {}, parent)) return true;
   try {
     api.api.browserAction.activate(
       { type: 'frame' },
@@ -280,7 +530,19 @@ async function init(shared, impl) {
       selectTab: (wc) => telling || impl.selectTab(wc),
       removeTab: (wc) => impl.removeTab(wc),
     });
-    api.on('browser-action-popup-created', fitPopup);
+    api.on('browser-action-popup-created', (p) => {
+      if (!adoptPopup(p)) fitPopup(p);
+    });
+    // The popup is a view inside this window: follow a resize and close when the window goes away. Focus loss is
+    // handled by the view's own webContents below.
+    const w = impl.getWindow && impl.getWindow();
+    if (w && !w.isDestroyed() && !w.__kaniPopupHooked) {
+      w.__kaniPopupHooked = true;
+      // No 'blur' here: on Wayland focusing the popup view makes the window report a blur (DEV-NOTES §4). The view's
+      // own webContents blur still closes the popup when focus really moves away.
+      w.on('resize', placePopup);
+      w.on('closed', closePopup);
+    }
     // After the library's preload: make `browser` the same completed API as `chrome` (see pass-preload.js).
     for (const type of ['frame', 'service-worker']) ses.registerPreloadScript({ id: 'kani-pass-' + type, type, filePath: path.join(__dirname, 'pass-preload.js') });
     if (process.env.KANI_DEBUG) ses.serviceWorkers.on('console-message', (_e, m) => console.log('pass worker:', m.level, m.message, m.sourceUrl + ':' + m.lineNumber));
@@ -316,6 +578,7 @@ const addTab = (wc, win) => {
   telling = false;
 };
 const selectTab = (wc) => {
+  if (wc !== activeWc) closePopup(); // a popup belongs to the tab it was opened on
   activeWc = wc;
   if (!api) {
     earlyActive = wc;
@@ -332,6 +595,7 @@ const selectTab = (wc) => {
 function openPopup(win, test) {
   if (!ext || !win) return;
   if (popup && !popup.isDestroyed()) return popup.close();
+  closePopup(); // the action popup and the Pass panel are two different panels; only one at a time
   const b = win.getContentBounds();
   // Wide enough for the list and the item side by side. Drag any edge to resize it; the size is remembered.
   const sizeFile = path.join(app.getPath('userData'), 'pass-size.json');
