@@ -99,7 +99,7 @@ else process.on('uncaughtException', (err) => {
   crashLogging = false;
 });
 
-const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
+const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, homeDate: { lang: 'en-GB', format: 'wd' }, homeWeather: { on: false, place: '', unit: 'c' }, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
   ddg: 'https://duckduckgo.com/?q=',
   google: 'https://www.google.com/search?q=',
@@ -5394,6 +5394,91 @@ async function calEvents() {
   };
 }
 
+// Home's weather chip: Open-Meteo needs no key. The place is the one typed in Settings or, left empty, this
+// machine's own from its address; both lookups are kept, so a redrawn home does not ask again. A failed read keeps
+// the last good numbers and is asked again a minute later, never on every redraw.
+const WX_TTL = 10 * 60e3;
+const wxCache = new Map(); // place (lower case, '' = here) -> { at, data }
+const wxGeo = new Map(); // place -> { lat, lon, name } | null
+const wxBusy = new Map(); // place -> a reading on its way, so the panel and the chip share one lookup
+let wxHere = null; // this machine's place, found once a session
+async function wxJson(url) {
+  const r = await net.fetch(url, { signal: AbortSignal.timeout(9000), redirect: 'follow', credentials: 'omit', cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (!shield.httpsOnly(r.url || url)) throw new Error('sent on to an address that is not https');
+  return r.json();
+}
+async function wxWhere(place) {
+  const name = String(place || '').trim().slice(0, 80);
+  if (name) {
+    const key = name.toLowerCase();
+    if (!wxGeo.has(key)) {
+      const j = await wxJson('https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=' + encodeURIComponent(name));
+      const hit = j && Array.isArray(j.results) ? j.results[0] : null;
+      wxGeo.set(key, hit ? { lat: hit.latitude, lon: hit.longitude, name: hit.name } : null);
+    }
+    const at = wxGeo.get(key);
+    if (!at) throw new Error('no place called ' + name);
+    return at;
+  }
+  if (!wxHere) {
+    const j = await wxJson('https://ipwho.is/');
+    if (!j || j.success === false || !Number.isFinite(j.latitude) || !Number.isFinite(j.longitude)) throw new Error("could not find this machine's place");
+    wxHere = { lat: j.latitude, lon: j.longitude, name: j.city || j.region || j.country || '' };
+  }
+  return wxHere;
+}
+async function weatherNow(cfg) {
+  if (!cfg || cfg.on !== true) return { ok: false, off: true };
+  const place = String(cfg.place || '').trim().slice(0, 80);
+  const key = place.toLowerCase();
+  const now = Date.now();
+  const hit = wxCache.get(key);
+  if (hit && now - hit.at < WX_TTL) return hit.data;
+  // The panel asks while a place is typed and the chip follows the same setting: one lookup serves both.
+  if (wxBusy.has(key)) return wxBusy.get(key);
+  const work = (async () => {
+    try {
+      const at = await wxWhere(place);
+      const u = new URL('https://api.open-meteo.com/v1/forecast');
+      u.searchParams.set('latitude', String(at.lat));
+      u.searchParams.set('longitude', String(at.lon));
+      u.searchParams.set('current', 'temperature_2m,apparent_temperature,weather_code,is_day');
+      u.searchParams.set('daily', 'temperature_2m_max,temperature_2m_min');
+      u.searchParams.set('forecast_days', '1');
+      u.searchParams.set('timezone', 'auto');
+      const j = await wxJson(u.href);
+      const cur = (j && j.current) || {};
+      const daily = (j && j.daily) || {};
+      const data = {
+        ok: true,
+        at: now,
+        place: at.name,
+        temp: cur.temperature_2m,
+        feels: cur.apparent_temperature,
+        code: cur.weather_code,
+        day: cur.is_day !== 0,
+        high: Array.isArray(daily.temperature_2m_max) ? daily.temperature_2m_max[0] : null,
+        low: Array.isArray(daily.temperature_2m_min) ? daily.temperature_2m_min[0] : null,
+      };
+      wxCache.set(key, { at: now, data });
+      return data;
+    } catch (e) {
+      const error = String((e && e.message) || e);
+      if (hit && hit.data && hit.data.ok) return { ...hit.data, stale: true };
+      const data = { ok: false, error };
+      wxCache.set(key, { at: now - WX_TTL + 60e3, data });
+      return data;
+    }
+  })();
+  wxBusy.set(key, work);
+  try {
+    return await work;
+  } finally {
+    wxBusy.delete(key);
+  }
+}
+
 // The page a question is about: the page in front, or, when the AI/Look panel is a tab of its own in front, the page
 // the user came from — the first web tab in this window's most-recently-used list. A blank new tab stays no page.
 function aiContextTab() {
@@ -5664,6 +5749,18 @@ function setupIpc() {
     }
     // Picture in picture: Chromium's own floating window, or a pane kept inside Kani.
     if (patch && 'pipMode' in patch) patch = { ...patch, pipMode: patch.pipMode === 'kani' ? 'kani' : 'native' };
+    // Home's date line: a real language tag (or '' for the system's own) and one of the shapes the picker offers.
+    if (patch && 'homeDate' in patch) {
+      const v = patch.homeDate && typeof patch.homeDate === 'object' ? patch.homeDate : {};
+      const lang = v.lang === '' ? '' : typeof v.lang === 'string' && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(v.lang) ? v.lang : 'en-GB';
+      const format = ['wd', 'wdFull', 'dmy', 'dmyDot', 'mdy', 'ymd', 'iso'].includes(v.format) ? v.format : 'wd';
+      patch = { ...patch, homeDate: { lang, format } };
+    }
+    // Home's weather: on or off, a place that is a short name ('' = this machine), and Celsius or Fahrenheit.
+    if (patch && 'homeWeather' in patch) {
+      const v = patch.homeWeather && typeof patch.homeWeather === 'object' ? patch.homeWeather : {};
+      patch = { ...patch, homeWeather: { on: v.on === true, place: String(v.place || '').trim().slice(0, 80), unit: v.unit === 'f' ? 'f' : 'c' } };
+    }
     for (const k of Object.keys(DEFAULTS)) if (patch && k in patch) settings[k] = patch[k];
     if (patch && ('aiProvider' in patch || 'aiModel' in patch)) ai.set({ provider: settings.aiProvider, model: settings.aiModel });
     // Websites picked in Look always shows on the page in front: a look once set for that site alone (the palette
@@ -6040,6 +6137,8 @@ function setupIpc() {
   handle('shield:refresh', (o) => shield.refresh(settings.filterLists || [], !(o && o.cached)));
   // Home, Up next: { urls, events: [{ start, end, allDay, title, where }], errors }. Feeds are kept 15 minutes.
   handle('cal:events', () => calEvents());
+  // Home's weather chip: the config comes from the UI (Settings), so a change shows at once.
+  handle('weather', (cfg) => weatherNow(cfg && typeof cfg === 'object' ? cfg : settings.homeWeather));
   handle('chat:opts', () => {
     const o = chat.options();
     const mine = aiAccounts();

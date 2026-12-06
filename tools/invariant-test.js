@@ -16,7 +16,8 @@ const bad = (name, detail) => { fail++; console.error('  FAIL', name, '->', deta
 const jsFiles = [
   'main.js', 'preload.js', 'tab-preload.js', 'sitelook.js', 'shield.js', 'harden.js',
   'mail.js', 'pass.js', 'menu.js', 'claude.js', 'hands.js', 'kani-mcp.js', 'url-rules.js',
-  'ui/ui.js', 'ui/home-bento.js', 'ui/hub.js', 'ui/roll.js', 'ui/pairs.js', 'ui/menu-ui.js',
+  'vault.js', 'vault-launcher.js', 'vault-clean-entry.js', 'lock-preload.js',
+  'ui/ui.js', 'ui/home-bento.js', 'ui/home-widgets.js', 'ui/hub.js', 'ui/roll.js', 'ui/pairs.js', 'ui/menu-ui.js', 'ui/lock.js',
   'agent-pip-preload.js', 'ui/agent-pip.js', 'ui/stage.js',
 ];
 for (const f of jsFiles) {
@@ -244,6 +245,34 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
   if (/sweep\(qd\.length > \d+ \? qd\.slice\(/.test(sl)) bad('sitelook.js later()', 'queue over the cap is sliced away');
   else if (/for \(const n of qd\.splice\(\d+\)\) K\.queue\.add\(n\)/.test(sl)) ok('sitelook.js later(): parts over the per-frame cap wait for the next frame');
   else bad('sitelook.js later()', 'the carry-over of parts over the cap was not found');
+}
+
+// 11. Home's date line: the language and the shape picked in Edit Home (the studio and Wild share one formatter).
+{
+  const W = require(path.join(ROOT, 'ui/home-widgets.js'));
+  const d = new Date(2026, 11, 6, 9, 30);
+  const want = new Map([
+    ['en-GB|wd', 'Sunday 6 December'],
+    ['hu-HU|wd', 'december 6., vasárnap'],
+    ['de-DE|wd', 'Sonntag, 6. Dezember'],
+    ['en-GB|dmy', '06/12/2026'],
+    ['en-GB|dmyDot', '06.12.2026'],
+    ['en-GB|mdy', '12/06/2026'],
+    ['en-GB|ymd', '2026.12.06'],
+    ['en-GB|iso', '2026-12-06'],
+  ]);
+  const wrong = [];
+  for (const [k, v] of want) {
+    const [lang, shape] = k.split('|');
+    const got = W.title(d, lang, shape);
+    if (got !== v) wrong.push(`${k}: ${got}`);
+  }
+  // every language the picker offers writes a date; an unknown one falls back instead of throwing
+  for (const [lang] of W.LANGS) if (!W.title(d, lang, 'wd')) wrong.push('empty ' + lang);
+  if (!W.title(d, 'not-a-language', 'wd')) wrong.push('unknown language is empty');
+  if (W.parts(d, 'hu-HU').part !== 'reggel') wrong.push('Wild part of day: ' + W.parts(d, 'hu-HU').part);
+  if (!wrong.length) ok(`ui/home-widgets.js: ${W.LANGS.length} languages and ${W.FORMATS.length} date shapes`);
+  else bad('ui/home-widgets.js date line', wrong.slice(0, 6).join(' | '));
 }
 
 console.log(`\nInvariant suite: ${pass} passed, ${fail} failed.`);
