@@ -14,13 +14,12 @@ if (process.type === 'service-worker' || location.protocol === 'chrome-extension
         // which kills its whole background worker. The global is writable, so hand them a copy that can take new
         // members; every native member is carried over.
         if (!Object.isExtensible(chrome)) {
-          const copy = { ...chrome };
+          // Member by member, so one API that throws when read can not cost the rest (or the `browser` line below).
+          const copy = {};
           for (const k of Object.getOwnPropertyNames(chrome)) {
-            if (!(k in copy)) {
-              try {
-                copy[k] = chrome[k];
-              } catch {}
-            }
+            try {
+              copy[k] = chrome[k];
+            } catch {}
           }
           try {
             Object.defineProperty(globalThis, 'chrome', { value: copy, configurable: true, writable: true, enumerable: true });
