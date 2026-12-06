@@ -19,6 +19,8 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
 - A page handing a link to an app: `--do=handoff --peekhold=1 --open=about:blank --wait=22000` prints HANDOFF;
   `"ok":true` means a link's preview got no box and saved no file, the tab in front got a card (window still
   usable), a tab behind got nothing. `--hold=1` with `--screen` keeps the card up for the picture.
+- Sleep with a draft: `--do=sleepkeep --open=about:blank --wait=13000` prints SLEEPKEEP; `"ok":true` means a tab
+  behind the others with typed text stayed awake and nobody was asked "Leave this page?" (`asked` must be 0).
 - Start-up: `--do=bench` prints BENCH marks in ms. A bare Electron window on this PC is ready-to-show at ~290 ms
   (the graphics process takes ~230 ms, nothing in Kani can shorten that); Kani is ~350 (12-03).
 - New profile does not hang: `--do=probe` on a `--profile` name never used before must print PROBE.

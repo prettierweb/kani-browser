@@ -2656,19 +2656,24 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
     // what language the page is in, so one in another language can offer Translate
     if (isWeb(t.url) && !t.tr) Tr.pageLang(wc).then((l) => { if (l !== t.lang) (t.lang = l, push()); });
   });
-  // A page with something typed in it asks to be kept: going to sleep backs off and the page stays as it was.
-  wc.on('will-prevent-unload', () => {
-    if (!t.asleep) return;
-    t.asleep = t.lazy = false;
-    t.painted = true;
-    t.usedAt = Date.now();
+  // A page asks to be kept ("Leave site? Changes you made may not be saved").
+  // Being put to sleep, it simply is: sleep backs off, the page stays as it was, and nobody is asked. These were two
+  // listeners, and the second one ran once the first had woken the tab: the sweep, every minute, could put the box
+  // below (which stops all of Kani until it is answered) over whatever you were doing, for a tab you were not on (12-05).
+  // Otherwise you choose.
+  wc.on('will-prevent-unload', (e) => {
+    if (!wins.has(t.w)) return;
     enter(t.w);
-    layoutViews();
-    push();
-  });
-  // "Leave site? Changes you made may not be saved": the page asked to be kept; you choose.
-  on('will-prevent-unload', (e) => {
-    const r = dialog.showMessageBoxSync(win, { type: 'question', message: 'Leave this page?', detail: (hostOf(wc.getURL()) || 'This page') + ' says changes you made may not be saved.', buttons: ['Leave', 'Stay'], defaultId: 1, cancelId: 1, noLink: true });
+    if (t.asleep) {
+      t.asleep = t.lazy = false;
+      t.painted = true;
+      t.usedAt = Date.now();
+      layoutViews();
+      push();
+      return;
+    }
+    // (a test run never puts the box on the screen: it notes that it would have, and stays)
+    const r = SHOT ? ((t.leaveAsked = (t.leaveAsked || 0) + 1), 1) : dialog.showMessageBoxSync(win, { type: 'question', message: 'Leave this page?', detail: (hostOf(wc.getURL()) || 'This page') + ' says changes you made may not be saved.', buttons: ['Leave', 'Stay'], defaultId: 1, cancelId: 1, noLink: true });
     if (r === 0) e.preventDefault();
   });
   on('enter-html-full-screen', () => {
@@ -7335,6 +7340,29 @@ function shotRun() {
     }
     // --do=perm: the page asks where you are; Kani's card must come up over it. Pictured, then Block (--via=allow: Allow;
     // left open with --screen so the picture of the screen has it)
+    // --do=sleepkeep: a tab behind the others with something typed in it (it asks to be kept) is put to sleep, as the
+    // sweep does after 30 minutes. It must stay awake on its page, and nobody may be asked "Leave this page?": that
+    // box stops all of Kani until it is answered. Prints SLEEPKEEP; "ok" must be true.
+    else if (act === 'sleepkeep') {
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const srv = require('http').createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<title>draft</title><textarea id="t"></textarea><script>addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = "x"; })</script>'));
+      srv.listen(0, '127.0.0.1', () => setTimeout(async () => {
+        const url = 'http://localhost:' + srv.address().port + '/draft';
+        const id = activeId;
+        const t = tabs.get(id);
+        await t.view.webContents.loadURL(url).catch(() => {});
+        // typed by hand, as far as the page can tell: only then may it ask to be kept
+        await t.view.webContents.executeJavaScript("document.getElementById('t').focus(); document.getElementById('t').value = 'half a post'; 1", true);
+        createTab('');
+        await pause(800);
+        const could = canSleep(id);
+        sleepNow([id]);
+        await pause(2000);
+        const now = { asleep: !!t.asleep, at: t.view.webContents.getURL().split('/').pop(), asked: t.leaveAsked || 0, typed: await t.view.webContents.executeJavaScript("(document.getElementById('t') || {}).value || ''").catch(() => 'gone') };
+        console.log('SLEEPKEEP', JSON.stringify({ ok: could && !now.asleep && now.at === 'draft' && now.asked === 0 && now.typed === 'half a post', could, ...now }));
+        srv.close();
+      }, +arg('at') || 5000));
+    }
     // --do=handoff --peekhold=1: a page that hands a link to an app (as x.ai does to Grokbot) the moment it loads.
     // In a link's preview it must get nothing: no box, the window still answering, the preview still up; a link to a
     // file must not be saved by resting on it. In the tab in front it asks with a card on the page, and the window
