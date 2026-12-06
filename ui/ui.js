@@ -1775,6 +1775,7 @@ async function openBar(m) {
   taskPickShut();
   $('#hint').replaceChildren(...(m === 'claude' ? ['Enter starts it', 'Pause or Stop ends it', 'Esc to close'] : tile ? ['Enter adds it as a tile', 'Ctrl+Enter in a tab of its own', 'Esc to close'] : ['Enter to open', 'Ctrl+Enter in a new tab', 'Shift+Enter beside this page', 'Esc to close']).map((s) => h('span', null, s)));
   if (m === 'claude') $('#hint').append(taskWhereBtn, taskPickBtn), taskWhereDraw(), pickLoad().then(taskPickDraw);
+  if (uiClosing) await uiClosing;
   if (ui === 'bar' && bar.mode === m) {
     // Ctrl+T / + from a new tab's home: main has just made a fresh tab under it, so the bar is for that one.
     if (m === 'new') bar.blank = blankActive(), bar.none = !active();
@@ -1783,6 +1784,7 @@ async function openBar(m) {
   }
   if (ui) await closeUi(true);
   ui = 'bar';
+  const g = ++uiGen; // see closeUi
   if (compactOn()) stripShow();
   bar.tile = tile;
   Sound.play('barOpen');
@@ -1792,6 +1794,7 @@ async function openBar(m) {
 
   bar.touched = false;
   if (S.tabs.length) await coverOn('ui');
+  if (g !== uiGen) return;
   const a = active();
   barEl.className = m;
   barEl.hidden = false;
@@ -2464,21 +2467,33 @@ async function openSheet(kind, arg) {
     if (ui === kind) await closeUi(true);
     return openDock(kind, placeOf(kind), arg);
   }
-  if (ui === kind) return closeUi();
+  if (uiClosing) await uiClosing;
+  if (ui === kind) return uiOpening ? undefined : closeUi();
   // Opened from home, the panel floats over it and home stays: closing the panel goes back to home.
   homeUnder = (ui === 'bar' || homeUnder) && !homeEl.hidden;
   if (ui) await closeUi(true);
   ui = kind;
+  const g = (uiOpening = ++uiGen); // see closeUi
   await coverOn('ui');
+  if (g !== uiGen) return;
   scrim.hidden = false;
   scrim.classList.add('top');
   sheet.className = kind;
   paneRoot = sheet;
-  if (PLACEABLE[kind]) await buildPanel(kind, sheet, arg);
-  else if (kind === 'about') buildAbout();
-  else if (kind === 'shield') await buildShield();
-  else if (kind === 'notifs') await buildNotifs();
-  else buildLook();
+  try {
+    if (PLACEABLE[kind]) await buildPanel(kind, sheet, arg);
+    else if (kind === 'about') buildAbout();
+    else if (kind === 'shield') await buildShield();
+    else if (kind === 'notifs') await buildNotifs();
+    else buildLook();
+  } catch (err) {
+    // a panel that could not be built is put away again, not left half open over a still picture of the page
+    console.error(err);
+    if (g === uiGen) closeUi();
+    return;
+  }
+  if (g !== uiGen) return;
+  uiOpening = 0;
   if (kind === 'shield' || kind === 'notifs' || ((kind === 'downloads' || kind === 'jobs') && placeOf(kind) === 'float')) sheet.removeAttribute('style');
   else placeSheet();
   // Home stays fully in view and usable under the panel (the loop pad, the shelves); Esc or the button closes it.
@@ -7056,10 +7071,28 @@ function buildAbout() {
 /* ---------- closing whatever is open ---------- */
 
 let homeUnder = false; // a panel is floating over home, and home comes back when it closes
-async function closeUi(keep) {
+// Opening and closing both wait (for the pages' picture, for a 100 ms fade), and a second click used to land in
+// that wait: two quick clicks on a bar button left the panel up with nothing "open", so Esc and a click beside it
+// did nothing and the page under it stayed a still picture; a close still fading hid the panel that had opened
+// since (12-05). So: every open and close takes a number (uiGen) and one that was overtaken while it waited
+// stops; an open waits for a close still under way (uiClosing); a second click on a panel still opening is the
+// same click (uiOpening).
+let uiGen = 0;
+let uiClosing = null;
+let uiOpening = 0;
+function closeUi(keep) {
+  if (!ui) return uiClosing || Promise.resolve();
+  const p = closeUiRun(keep);
+  const done = () => uiClosing === p && (uiClosing = null);
+  uiClosing = p;
+  p.then(done, done);
+  return p;
+}
+async function closeUiRun(keep) {
   const was = ui;
-  if (!was) return;
   ui = null;
+  uiGen++;
+  uiOpening = 0;
   if (was === 'bar') bar.tile = false;
   if (was === 'bar' && keep && (homeUnder || (!active() && bar.mode === 'new'))) {
     // Nothing is open, so home stays where it is and the next surface opens over it.
