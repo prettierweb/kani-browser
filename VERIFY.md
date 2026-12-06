@@ -21,6 +21,9 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
   usable), a tab behind got nothing. `--hold=1` with `--screen` keeps the card up for the picture.
 - Sleep with a draft: `--do=sleepkeep --open=about:blank --wait=13000` prints SLEEPKEEP; `"ok":true` means a tab
   behind the others with typed text stayed awake and nobody was asked "Leave this page?" (`asked` must be 0).
+- Fast clicks on the bar: `--open=<any page> --uijsfile=tools/ui-race-probe.js --uiat=5000 --wait=18500` prints
+  `uijs said: {"ok":true,...}`: after double and triple clicks and a close chased by an open, what `ui` says is
+  open is what is on screen. Run it after any change to openBar, openSheet or closeUi.
 - Start-up: `--do=bench` prints BENCH marks in ms. A bare Electron window on this PC is ready-to-show at ~290 ms
   (the graphics process takes ~230 ms, nothing in Kani can shorten that); Kani is ~350 (12-03).
 - New profile does not hang: `--do=probe` on a `--profile` name never used before must print PROBE.
