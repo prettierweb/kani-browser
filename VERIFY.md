@@ -27,6 +27,9 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
 - Home takes clicks: `--open=<any page> --uijsfile=tools/home-hit-probe.js --uiat=5000 --wait=9500` prints
   `uijs said: {"ok":true,...}`: with the dock moved up over the clock and search block, its shortcuts, the search
   field and the AI buttons are each the thing under the pointer. Run it after any z-index or layout change on home.
+- Home on another monitor: `--open=<any page> --uijsfile=tools/home-adapt-probe.js --uiat=5000 --resize=1300x760
+  --resizeat=9500 --wait=14500` prints `uijs said: {"ok":true,...}`: after the window changes size the dock and the
+  fences are as far from Clock + Search and from each other as before. Run it after any change to fit or placeFence.
 - Start-up: `--do=bench` prints BENCH marks in ms. A bare Electron window on this PC is ready-to-show at ~290 ms
   (the graphics process takes ~230 ms, nothing in Kani can shorten that); Kani is ~350 (12-03).
 - New profile does not hang: `--do=probe` on a `--profile` name never used before must print PROBE.

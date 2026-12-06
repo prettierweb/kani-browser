@@ -61,8 +61,15 @@
     const fences = (Array.isArray(v.fences) ? v.fences : [])
       .filter((f) => f && f.id)
       .map((f) => ({ id: String(f.id), name: String(f.name || 'Fence'), x: +f.x || 0, y: +f.y || 0, ...(+f.w > 0 ? { w: +f.w } : {}), ...(+f.h > 0 ? { h: +f.h } : {}), items: (Array.isArray(f.items) ? f.items : []).filter((x) => x && x.url).map(pinOf) }));
-    return { size: SIZES[v.size] ? v.size : 'm', pos, fences, wallpaper: Object.hasOwn(WALLS, v.wallpaper) ? v.wallpaper : '', wallpaperTint: v.wallpaperTint !== false };
+    // ref: the size home had when things were last put where they are, and where the two blocks sat unmoved then.
+    // Another size of home works out from it where everything goes (adapt, below). A layout from before 12-06 has
+    // only the size (refW, refH).
+    const box = (b) => (b && [b.x, b.y, b.w, b.h].every((n) => Number.isFinite(+n)) ? { x: +b.x, y: +b.y, w: +b.w, h: +b.h } : null);
+    const r = v.ref && +v.ref.w > 0 && +v.ref.h > 0 ? v.ref : +v.refW > 0 && +v.refH > 0 ? { w: v.refW, h: v.refH } : null;
+    const base = r && r.base && box(r.base.center) && box(r.base.dock) ? { center: box(r.base.center), dock: box(r.base.dock) } : null;
+    return { size: SIZES[v.size] ? v.size : 'm', pos, fences, wallpaper: Object.hasOwn(WALLS, v.wallpaper) ? v.wallpaper : '', wallpaperTint: v.wallpaperTint !== false, ...(r ? { ref: { w: +r.w, h: +r.h, ...(base ? { base } : {}) } } : {}) };
   };
+  const EDGE = 48; // a thing this near an edge of home belongs to that edge and keeps its gap to it
   const layoutGet = () => layoutOf(cacheGet(LAYOUT_KEY));
   // Undo while editing: the layout as it was before each change, newest last ({ s, what, key }). Kept across redraws
   // of home, like edit mode itself. Ctrl+Z takes the last one back.
@@ -797,10 +804,7 @@
     // Every change to the layout ends here. what: the change in a few words, for the Undo button (false: not one
     // he made, nothing to undo). key: a run of the same change (typing a fence's name) is one step.
     const save = (what, key) => {
-      if (wrap.clientWidth > 0 && wrap.clientHeight > 0) {
-        L.refW = wrap.clientWidth;
-        L.refH = wrap.clientHeight;
-      }
+      rebase();
       const now = JSON.stringify(L);
       if (now === last) return;
       const top = hist[hist.length - 1];
@@ -858,7 +862,62 @@
     // The move that puts a block's corner on the grid with all of it inside home.
     // A block not moved sideways stays in its own centred column (snapping it to the grid would pull it off centre).
     const settleAt = (want, b, rm) => ({ x: want.x ? onGrid(b.x + want.x, b.w, rm.w) - b.x : 0, y: onGrid(b.y + want.y, b.h, rm.h) - b.y });
+    // Another monitor, another window size. What is stored is where things were put at one size of home (L.ref).
+    // At any other size the whole arrangement moves as one piece with Clock + Search, which the layout itself keeps
+    // in the middle: the dock and the fences keep their distances to it and to each other, in pixels (tiles do not
+    // change size with the window, so positions scaled by the window's size pulled the arrangement apart: a dock put
+    // just over the date flew to the top on a smaller monitor, fences dropped to the bottom right). A thing put
+    // against an edge of home (within EDGE of it) stays that far from that edge instead. Then all of it is kept inside.
+    const shown = {}; // how far each block is moved as it shows now
+    const measure = () => (wrap.clientWidth > 0 && wrap.clientHeight > 0 ? { w: wrap.clientWidth, h: wrap.clientHeight, base: { center: baseBox('center'), dock: baseBox('dock') } } : null);
+    const sameSize = (a, b) => Math.abs(a.w - b.w) <= 8 && Math.abs(a.h - b.h) <= 8;
+    const adapt = () => {
+      const now = measure();
+      const ref = L.ref;
+      if (!now || !ref || sameSize(ref, now)) return null;
+      // Where a block sat unmoved at that size. Not written down by an older layout: worked out from how the layout
+      // places them (both centred across; the dock at the bottom, Clock + Search a little above the middle).
+      const was = (k) => (ref.base && ref.base[k]) || { ...now.base[k], x: now.base[k].x + (ref.w - now.w) / 2, y: now.base[k].y + (ref.h - now.h) * (k === 'dock' ? 1 : 0.46) };
+      const mid = (b) => [b.x + b.w / 2, b.y + b.h / 2];
+      const [ax, ay] = mid(now.base.center);
+      const [rx, ry] = mid(was('center'));
+      const axis = (v, size, refRoom, nowRoom, d) => {
+        const lo = v;
+        const hi = refRoom - v - size;
+        if (lo <= EDGE && lo <= hi) return lo;
+        if (hi <= EDGE) return nowRoom - size - hi;
+        return v + d;
+      };
+      return { now, was, at: (x, y, w, h) => ({ x: axis(x, w, ref.w, now.w, ax - rx), y: axis(y, h, ref.h, now.h, ay - ry) }) };
+    };
+    const inside = (v0, size, room) => Math.max(0, Math.min(Math.round(v0), Math.floor(room - size)));
+    // A change made at another size than the layout was arranged at: what the change did not touch is written again
+    // as it shows now, so everything stored is for one size of home. Nothing moves on screen.
+    const geo = (l) => JSON.stringify([l.pos, l.fences.map((f) => [f.id, f.x, f.y, f.w, f.h])]);
+    const rebase = () => {
+      const now = measure();
+      if (!now) return;
+      let old;
+      try { old = JSON.parse(last); } catch { return; }
+      const round = (b) => ({ x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) });
+      const ref = { w: now.w, h: now.h, base: { center: round(now.base.center), dock: round(now.base.dock) } };
+      if (!L.ref) return void (L.ref = ref);
+      if (geo(old) === geo(L)) return;
+      if (!sameSize(L.ref, now)) {
+        for (const k in L.pos) {
+          const o = old.pos && old.pos[k];
+          if (o && o.x === L.pos[k].x && o.y === L.pos[k].y && shown[k]) L.pos[k] = { ...shown[k] };
+        }
+        for (const f of L.fences) {
+          const o = (old.fences || []).find((x) => x.id === f.id);
+          const v = fenceEls.get(f.id);
+          if (o && v && o.x === f.x && o.y === f.y) (f.x = parseFloat(v.el.style.left) || 0), (f.y = parseFloat(v.el.style.top) || 0);
+        }
+      }
+      L.ref = ref;
+    };
     const shift = (k, p) => {
+      shown[k] = { x: (p && p.x) || 0, y: (p && p.y) || 0 };
       const v = p && (p.x || p.y) ? p.x + 'px ' + p.y + 'px' : '';
       BLOCKS[k].el.style.translate = v;
       if (BLOCKS[k].frame) BLOCKS[k].frame.style.translate = v;
@@ -872,7 +931,7 @@
       }
     };
     const fenceEls = new Map(); // id -> { el, draw }
-    const placeFence = (f) => {
+    const placeFence = (f, ad = adapt()) => {
       const v = fenceEls.get(f.id);
       if (!v) return;
       const rm = wrap.clientWidth ? room() : null;
@@ -880,13 +939,8 @@
       v.el.style.width = f.w ? f.w + 'px' : '';
       v.el.style.height = f.h ? f.h + 'px' : '';
       v.el.style.maxWidth = f.w ? 'calc(100% - 24px)' : '';
-      // Proportionally scale saved coordinates when switching monitors or resizing the window
-      const sx = rm && L.refW > 0 && Math.abs(L.refW - rm.w) > 8 ? rm.w / L.refW : 1;
-      const sy = rm && L.refH > 0 && Math.abs(L.refH - rm.h) > 8 ? rm.h / L.refH : 1;
-      const fx = f.x * sx;
-      const fy = f.y * sy;
+      const { x: fx, y: fy } = ad ? ad.at(f.x, f.y, v.el.offsetWidth, v.el.offsetHeight) : f;
       // kept inside home but not re-snapped: drags already land on the grid, and Tidy's even gaps must stay even
-      const inside = (v0, size, room) => Math.max(0, Math.min(Math.round(v0), Math.floor(room - size)));
       v.el.style.left = (rm ? inside(fx, v.el.offsetWidth, rm.w) : fx) + 'px';
       v.el.style.top = (rm ? inside(fy, v.el.offsetHeight, rm.h) : fy) + 'px';
     };
@@ -894,16 +948,30 @@
     const fit = () => {
       if (!wrap.clientWidth) return;
       const keys = Object.keys(L.pos);
+      // A layout that never said what size it was arranged at (from before 12-06): the size it shows at now is taken
+      // as that, so it holds from here on without him having to move anything first.
+      if (!L.ref && (keys.length || L.fences.length) && !wrap.classList.contains('still')) {
+        const was = JSON.stringify(L);
+        rebase();
+        if (L.ref && was === last) cacheSet(LAYOUT_KEY, L), (last = JSON.stringify(L));
+      }
+      const ad = adapt();
       if (keys.length) {
         const rm = room();
-        const sx = L.refW > 0 && Math.abs(L.refW - rm.w) > 8 ? rm.w / L.refW : 1;
-        const sy = L.refH > 0 && Math.abs(L.refH - rm.h) > 8 ? rm.h / L.refH : 1;
         for (const k of keys) {
           const p = L.pos[k];
-          shift(k, settleAt({ x: (p.x || 0) * sx, y: (p.y || 0) * sy }, baseBox(k), rm));
+          if (!ad) {
+            shift(k, settleAt({ x: p.x || 0, y: p.y || 0 }, baseBox(k), rm));
+            continue;
+          }
+          const b = ad.now.base[k];
+          const r = ad.was(k);
+          const to = ad.at(r.x + (p.x || 0), r.y + (p.y || 0), b.w, b.h);
+          // one not moved sideways stays in its own centred column
+          shift(k, { x: p.x ? inside(to.x, b.w, rm.w) - Math.round(b.x) : 0, y: inside(to.y, b.h, rm.h) - Math.round(b.y) });
         }
       }
-      for (const f of L.fences) placeFence(f);
+      for (const f of L.fences) placeFence(f, ad);
       if (editing) frames();
     };
     // Subtle center alignment guides shown only while dragging near horizontal or vertical center.
@@ -948,7 +1016,8 @@
     const grabBlock = (k) => (e) => {
       const b = baseBox(k);
       const rm = room();
-      const from = L.pos[k] || { x: 0, y: 0 };
+      // from where it shows (at another size than it was arranged at, that is not what is stored)
+      const from = shown[k] || L.pos[k] || { x: 0, y: 0 };
       drag(e, (dx, dy) => {
         const p = settleAt({ x: from.x + dx, y: from.y + dy }, b, rm);
         const cx = Math.abs(b.x + p.x + b.w / 2 - rm.w / 2) <= 14;

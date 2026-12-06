@@ -252,6 +252,19 @@ function troubleNote(line) {
   if (trouble.length > 300) trouble.shift();
   saveSoonText('net.log', () => trouble.join('\n'));
 }
+// Main itself stalling freezes every window at once and leaves nothing behind (mail 12-06): a beat every half
+// second that comes late says how long, and what Kani was last asked to do.
+let lastAsked = '';
+{
+  let beat = Date.now();
+  setInterval(() => {
+    const late = Date.now() - beat - 500;
+    beat = Date.now();
+    if (late < 700) return;
+    troubleNote(`main stalled ${late} ms (last asked: ${lastAsked || '?'})`);
+    if (SHOT) console.log('MAINSTALL', late, lastAsked);
+  }, 500).unref();
+}
 function saveSoonText(name, make) {
   clearTimeout(timers[name]);
   timers[name] = setTimeout(() => fs.writeFile(file(name), make(), () => {}), 400);
@@ -6029,7 +6042,7 @@ function setupIpc() {
     return { total: found.length, dupes, broken };
   });
   handle('menu', (items, at) => uiMenu(items, at));
-  handle('mail', (op) => mailOp(op));
+  handle('mail', (op) => ((lastAsked = 'mail ' + ((op && op.do) || '')), mailOp(op)));
   handle('shield', () => {
     const t = tabs.get(activeId);
     const host = t ? hostOf(t.url) : '';
@@ -6491,6 +6504,8 @@ function shotRun() {
     // --uijs=<script> runs in the UI at --uiat ms; --uijsfile=<path> reads it from a file (long scripts break on the command line)
     const uijs = arg('uijsfile') ? fs.readFileSync(arg('uijsfile'), 'utf8') : arg('uijs');
     if (uijs) setTimeout(() => win.webContents.executeJavaScript(uijs).then((v) => v !== undefined && console.log('uijs said:', typeof v === 'string' ? v : JSON.stringify(v)), (e) => console.log('uijs:', String(e))), +arg('uiat') || 6000);
+    // --resize=1300x760 changes the window's size at --resizeat ms (8000 if not given): a move to another monitor
+    if (arg('resize')) setTimeout(() => !win.isDestroyed() && win.setSize(...String(arg('resize')).split('x').map((n) => Math.max(300, +n || 0))), +arg('resizeat') || 8000);
     tip.setTest(true);
     // Test runs are silent. --do=sounds plays every sound once (run it with --mute-audio) and prints any that throw.
     settings.sound = act === 'sounds' ? 60 : 0;
