@@ -99,7 +99,7 @@ else process.on('uncaughtException', (err) => {
   crashLogging = false;
 });
 
-const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
+const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
   ddg: 'https://duckduckgo.com/?q=',
   google: 'https://www.google.com/search?q=',
@@ -129,6 +129,7 @@ const curPal = () => {
 };
 let marks = [];
 let markSet = new Set();
+let marksRev = 0; // bumped on every bookmark change, so the UI knows when its bar is stale
 let history = new Map();
 let icons = {};
 // Recently closed: each closed tab (address, title, icon, where it sat) or a whole closed window as one entry.
@@ -353,7 +354,10 @@ function jobSeen(t) {
   saveJobs();
   cmd('say', 'Logged as sent: ' + j.company);
 }
-const saveMarks = () => saveSoon('bookmarks.json', () => marks);
+const saveMarks = () => {
+  marksRev++;
+  saveSoon('bookmarks.json', () => marks);
+};
 
 /* ---------- trash ---------- */
 // What you delete (a page from history, a whole site's history, a bookmark) waits here for 30 days and can be put
@@ -2288,7 +2292,11 @@ function snapshot() {
     workspaces: wsList().map((x) => ({ ...x, n: wsIds(x.id).length })),
     shown: shownIds(),
     private: !!(here && here.private),
+    // Unpackaged (a dev run or a screenshot): the AI wizard stays out of the way and opens only from Settings.
+    dev: !app.isPackaged,
     settings,
+    // The UI refetches the bookmark tree only when this changes, so the bar is not rebuilt on every push.
+    marksRev,
     // Clear: the tone of dense panes (ui.css --gt), null until the glass has been read
     glassTone: glassTone(),
     tree: (tabs.get(activeId) && tabs.get(activeId).group && treeOf(tabs.get(activeId).group)) || null,
@@ -5617,6 +5625,8 @@ function setupIpc() {
     }
     // Picture in picture: Chromium's own floating window, or a pane kept inside Kani.
     if (patch && 'pipMode' in patch) patch = { ...patch, pipMode: patch.pipMode === 'kani' ? 'kani' : 'native' };
+    // The bookmark bar under the tabs: always in sight, or hidden (the Bookmarks panel brings it back).
+    if (patch && 'marksBar' in patch) patch = { ...patch, marksBar: patch.marksBar === 'hidden' ? 'hidden' : 'always' };
     for (const k of Object.keys(DEFAULTS)) if (patch && k in patch) settings[k] = patch[k];
     if (patch && ('aiProvider' in patch || 'aiModel' in patch)) ai.set({ provider: settings.aiProvider, model: settings.aiModel });
     // Websites picked in Look always shows on the page in front: a look once set for that site alone (the palette

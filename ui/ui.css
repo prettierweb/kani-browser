@@ -2395,6 +2395,52 @@ html.compact[data-tab-pos="left"] #strip { transform: translateX(-102%); box-sha
 html.compact[data-tab-pos="right"] #strip { transform: translateX(102%); box-shadow: -1px 0 0 color-mix(in oklch, var(--b) 15%, transparent), -20px 0 44px -20px rgb(0 0 0 / .6); }
 html.compact.strip-up #strip { transform: none; opacity: 1; pointer-events: auto; -webkit-app-region: drag; }
 
+/* ---------- bookmark bar: the bookmarks, under the tabs, in every workspace ---------- */
+#marksbar {
+  position: fixed; z-index: 4; top: 44px; left: 8px; right: 8px; height: 32px;
+  display: flex; align-items: center; gap: 2px; padding: 0 2px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+#marksbar::-webkit-scrollbar { display: none; }
+.mb {
+  flex: none; max-width: 190px; height: 26px; padding: 0 7px; border-radius: 7px;
+  display: inline-flex; align-items: center; gap: 6px; color: var(--b2);
+  font-size: 12.5px; white-space: nowrap;
+  transition: background .15s, color .15s, transform .15s;
+}
+.mb:hover { background: var(--a2); color: var(--b); }
+.mb:active { transform: scale(.96); }
+.mb .fav { width: 14px; height: 14px; }
+.mb .name { overflow: hidden; text-overflow: ellipsis; }
+.mb svg { width: 13px; height: 13px; }
+.mb .chev { width: 10px; height: 10px; transform: rotate(90deg); opacity: .55; }
+.mb.empty { padding: 0 8px; opacity: .7; pointer-events: none; }
+.mb.empty:hover { background: none; color: var(--b2); }
+/* The row takes 36px between the strip and the page, whichever edge the tabs sit on. */
+html.marksbar:not(.compact)[data-tab-pos="top"] #stage { top: 80px; }
+html.marksbar:not(.compact)[data-tab-pos="top"].finding #stage { top: 120px; }
+html.marksbar:not(.compact)[data-tab-pos="top"] .dock,
+html.marksbar:not(.compact)[data-tab-pos="top"] .dockgrip { top: 80px; }
+html[data-tab-pos="bottom"] #marksbar { top: auto; bottom: 44px; }
+html.marksbar:not(.compact)[data-tab-pos="bottom"] #stage { bottom: 80px; }
+html.marksbar:not(.compact)[data-tab-pos="bottom"] .dock,
+html.marksbar:not(.compact)[data-tab-pos="bottom"] .dockgrip { bottom: 80px; }
+html[data-tab-pos="left"] #marksbar { left: 232px; top: 8px; }
+html[data-tab-pos="right"] #marksbar { right: 232px; top: 8px; }
+html.marksbar:not(.compact)[data-tab-pos="left"] #stage,
+html.marksbar:not(.compact)[data-tab-pos="right"] #stage { top: 44px; }
+html.marksbar:not(.compact).finding[data-tab-pos="left"] #stage,
+html.marksbar:not(.compact).finding[data-tab-pos="right"] #stage { top: 84px; }
+/* Compact: the page fills the window and the bar comes back with the strip, not before. */
+html.compact:not(.strip-up) #marksbar { display: none !important; }
+/* Fullscreen (F11 or a video's own): no chrome. */
+body.fs #marksbar { display: none !important; }
+/* The bookmark panel's own Bar choice, a quiet line under its title in the sheet, the dock and a full-page tab. */
+.mbrow { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 28px 14px; color: var(--b2); font-size: 12.5px; }
+.mbrow .seg { margin-left: auto; }
+.dock .mbrow { padding: 0 18px 12px; }
+
 /* ---------- Look and Settings (12-03) ----------
    Nothing in this panel sits in a box of its own. Type, room and one hairline (--hair) do the sorting; the only
    filled things are the colour pad, the looks themselves, Roll, and the choice that is on. */

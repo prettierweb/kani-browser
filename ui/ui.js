@@ -113,6 +113,7 @@ function fav(src, label) {
 
 const stage = $('#stage');
 const panes = $('#panes');
+const marksBarEl = $('#marksbar'); // the bookmarks, under the tabs in every workspace
 const tabsEl = $('#tabs');
 const pinsEl = $('#pins'); // Essentials: pinned tabs as small tiles, in sight in every workspace
 const extsEl = $('#exts'); // extensions pinned in the strip, then the puzzle that lists the rest
@@ -910,6 +911,119 @@ function renderExts() {
   extsEl.replaceChildren(...pinned.map(one), all);
 }
 
+/* ---------- bookmark bar: the top level of the bookmarks, under the tabs, in every workspace ---------- */
+
+// main pushes only a revision number; the tree is fetched when it moves (or when the bar is first shown), so a
+// loading spinner or a tab sound does not rebuild the row.
+let mbRev = -1;
+let mbSeq = 0;
+let mbReady = false;
+let mbTree = [];
+let mbIcons = {};
+
+const mbItem = (n) =>
+  n.children
+    ? [n.title || 'Folder', (n.children || []).map(mbItem)]
+    : [n.title || hostOf(n.url) || n.url, () => mbOpenMark(n.url)];
+
+// A bookmark opens in the page you are on (a blank tab takes it), like a normal link; Ctrl opens a tab, Shift a
+// tile beside. Middle click is the global one: it opens behind.
+async function mbOpenMark(url, e) {
+  if (!url) return;
+  holdBlank();
+  if (ui) await closeUi();
+  api.send('nav:go', { text: url, newTab: !!(e && (e.ctrlKey || e.metaKey)), beside: !!(e && e.shiftKey) });
+}
+
+// A folder: its children as a menu under the button, nested folders included.
+function mbFolderMenu(n, el) {
+  const r = el.getBoundingClientRect();
+  const list = (n.children || []).map(mbItem);
+  menu(list.length ? list : [['Empty folder', null]], { clientX: Math.round(r.left), clientY: Math.round(r.bottom + 6) });
+}
+
+// Right-click: the same edits the Bookmarks panel offers, without leaving the page.
+function mbMenu(n, path, el) {
+  const rename = async () => {
+    const t = await editText($('.name', el), n.title || '');
+    if (t) api.invoke('marks:edit', { do: 'rename', path, title: t });
+  };
+  if (n.children) {
+    return [
+      ['Rename folder', rename],
+      ['New folder inside', () => api.invoke('marks:edit', { do: 'folder', to: path, title: 'New folder' })],
+      '-',
+      [n.children.length ? `Delete folder and its ${n.children.length} items` : 'Delete folder', () => api.invoke('marks:edit', { do: 'remove', path })],
+    ];
+  }
+  return [
+    ['Open in a new tab', () => openBg(n.url)],
+    ['Copy address', () => api.invoke('marks:edit', { do: 'copy', url: n.url })],
+    '-',
+    ['Rename', rename],
+    ['Change address', async () => {
+      const u = await editText($('.name', el), n.url);
+      if (u) api.invoke('marks:edit', { do: 'rename', path, url: u });
+    }],
+    '-',
+    ['Remove bookmark', () => api.invoke('marks:edit', { do: 'remove', path })],
+  ];
+}
+
+function mbNode(n, path) {
+  const host = n.children ? '' : hostOf(n.url);
+  const label = n.title || host || n.url || (n.children ? 'Folder' : '');
+  const el = h(
+    'button',
+    { class: 'mb', title: n.children ? label + ' folder' : n.url || label },
+    n.children ? ico('tabicon') : fav(mbIcons[host] || '', label),
+    h('span', { class: 'name' }, label),
+    n.children ? ico('chev') : null,
+  );
+  el.onclick = n.children ? () => mbFolderMenu(n, el) : (e) => mbOpenMark(n.url, e);
+  onMenu(el, () => mbMenu(n, path, el));
+  return el;
+}
+
+function drawMarksBar() {
+  const on = !!S && S.settings.marksBar !== 'hidden';
+  document.documentElement.classList.toggle('marksbar', on);
+  marksBarEl.hidden = !on;
+  if (!on) return;
+  const top = mbTree.map((n, i) => ({ n, i })).filter(({ n }) => n.children || !/placeholder\.url/.test(n.url || ''));
+  if (!top.length) return marksBarEl.replaceChildren(h('span', { class: 'mb empty' }, 'Bookmarks you save appear here'));
+  marksBarEl.replaceChildren(...top.map(({ n, i }) => mbNode(n, [i])));
+}
+
+async function paintMarksBar() {
+  const seq = ++mbSeq;
+  const r = await api.invoke('marks:get').catch(() => null);
+  // A newer change arrived while this one was in flight: its answer is the one to draw.
+  if (!r || seq !== mbSeq) return;
+  mbTree = r.tree || [];
+  mbIcons = r.icons || {};
+  mbReady = true;
+  drawMarksBar();
+}
+
+// Called on every state push: cheap while nothing changed, a fetch only when a bookmark moved.
+function applyMarksBar() {
+  const on = !!S && S.settings.marksBar !== 'hidden';
+  document.documentElement.classList.toggle('marksbar', on);
+  marksBarEl.hidden = !on;
+  if (on && (!mbReady || mbRev !== S.marksRev)) {
+    mbRev = S.marksRev;
+    paintMarksBar();
+  }
+}
+
+// The wheel over the row scrolls it sideways when it is fuller than the window.
+marksBarEl.addEventListener('wheel', (e) => {
+  if (!e.deltaY || marksBarEl.scrollWidth <= marksBarEl.clientWidth) return;
+  marksBarEl.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false });
+
 function renderTabs(anim) {
   // Essentials (pinned) are small tiles of their own before the tabs; the strip's room is shared by the rest.
   const pins = S.tabs.filter((t) => t.pin);
@@ -1440,7 +1554,7 @@ function openBg(url) {
   if (url) api.send('nav:go', { text: url, newTab: true, bg: true });
 }
 const urlUnder = (el) => {
-  const hit = el && el.closest('.site, .row, li');
+  const hit = el && el.closest('.site, .row, li, .mb');
   const u = hit && hit.getAttribute('title');
   return u && /^(https?|file):/i.test(u) ? u : null;
 };
@@ -2709,8 +2823,19 @@ async function buildMarks(startFolder, keep) {
     ['New folder', newFolder],
     ['Undo last change', () => edit({ do: 'undo' })],
   ]);
+  // The bookmark bar's setting, right where the bookmarks live: under the tabs in every workspace, or hidden.
+  const barNow = S.settings.marksBar === 'hidden' ? 'hidden' : 'always';
+  const barSeg = h('div', { class: 'seg', 'aria-label': 'Bookmark bar' });
+  for (const [v, label] of [['always', 'Always visible'], ['hidden', 'Hidden']]) {
+    barSeg.append(h('button', { class: 'opt' + (barNow === v ? ' sel' : ''), onclick: (e) => {
+      [...barSeg.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
+      api.send('settings:set', { marksBar: v });
+    } }, label));
+  }
+  const barRow = h('div', { class: 'mbrow', title: 'The bookmark bar sits under the tabs, in every workspace' }, h('span', null, 'Bookmark bar'), barSeg);
   root.replaceChildren(
     h('header', null, h('h1', null, 'Bookmarks'), h('p', null, `${all.length} saved. Right-click to edit, drag to move.`), h('button', { class: 'opt quiet', title: 'Finds bookmarks saved twice and pages that no longer load', onclick: () => tidyMarks(root, again) }, 'Tidy up'), h('button', { class: 'opt quiet', title: 'Deleted bookmarks wait here for 30 days', onclick: () => ((histView = 'trash'), openSheet('history')) }, 'Trash')),
+    barRow,
     body,
   );
   if (keep) {
@@ -7527,6 +7652,7 @@ api.on('state', (s) => {
   // on home there is no page to find in, and Find's row would only push home down
   if (!findEl.hidden && (!active() || blankActive())) closeFind();
   renderExts();
+  applyMarksBar();
   renderTabs(first ? false : undefined);
   // Another workspace: its tabs come in from the side it lies on in the list.
   if (was && was.ws !== S.ws) {
@@ -7584,8 +7710,9 @@ new ResizeObserver(() => {
 api.send('ui:ready');
 
 // First start with no AI connected: offer the wizard once (it has "Keep Claude Code" and "Skip for now").
+// Not in a dev run: a fresh dev profile would meet it at every start; Settings > AI still opens it.
 setTimeout(() => {
-  if (!S || S.settings.aiFirstRun || !window.KaniAI) return;
+  if (!S || S.dev || S.settings.aiFirstRun || !window.KaniAI) return;
   api
     .invoke('ai:providers')
     .then((r) => {
