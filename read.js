@@ -64,4 +64,12 @@ const count = () => {
   }
 };
 
-module.exports = { open, save, search, forget, clear, count };
+// The vault encrypts this file on quit; close it first so no handle or WAL keeps writing after that.
+function close() {
+  try {
+    if (db) db.close();
+  } catch {}
+  db = null;
+}
+
+module.exports = { open, save, search, forget, clear, count, close };

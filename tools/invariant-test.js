@@ -16,7 +16,8 @@ const bad = (name, detail) => { fail++; console.error('  FAIL', name, '->', deta
 const jsFiles = [
   'main.js', 'preload.js', 'tab-preload.js', 'sitelook.js', 'shield.js', 'harden.js',
   'mail.js', 'pass.js', 'menu.js', 'claude.js', 'hands.js', 'kani-mcp.js', 'url-rules.js',
-  'ui/ui.js', 'ui/home-bento.js', 'ui/hub.js', 'ui/roll.js', 'ui/pairs.js', 'ui/menu-ui.js',
+  'vault.js', 'vault-launcher.js', 'vault-clean-entry.js', 'lock-preload.js',
+  'ui/ui.js', 'ui/home-bento.js', 'ui/hub.js', 'ui/roll.js', 'ui/pairs.js', 'ui/menu-ui.js', 'ui/lock.js',
   'agent-pip-preload.js', 'ui/agent-pip.js', 'ui/stage.js',
 ];
 for (const f of jsFiles) {

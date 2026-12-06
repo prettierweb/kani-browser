@@ -96,11 +96,12 @@ function make(parent) {
     mv.webContents.on('will-navigate', (e) => e.preventDefault());
     mv.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mv.webContents.on('blur', lostFocus);
+    const view = mv;
     mv.webContents.on('destroyed', () => {
-      if (mv && mv.webContents.isDestroyed()) {
-        mv = null;
-        mvParent = null;
-      }
+      // The view's webContents is already gone here; a captured ref is the only safe way to clear ours.
+      if (mv !== view) return;
+      mv = null;
+      mvParent = null;
     });
     ready = mv.webContents.loadFile(path.join(__dirname, 'ui', 'menu.html'));
   } else {

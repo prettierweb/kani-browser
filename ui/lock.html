@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file: data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Kani is locked</title>
+<link rel="stylesheet" href="lock.css">
+</head>
+<body>
+<main class="card" aria-labelledby="title">
+  <header class="brand">
+    <div class="mark">
+      <img id="icon" src="../build/icon.png" alt="" draggable="false">
+      <span id="iconFallback" class="fallback" aria-hidden="true" hidden>K</span>
+    </div>
+    <div class="heading">
+      <h1 id="title">Kani is locked</h1>
+      <p id="subtitle" class="subtitle">Enter your password or PIN to open your browser.</p>
+    </div>
+  </header>
+
+  <p id="crash" class="notice" role="status" aria-live="polite" hidden>Kani closed unexpectedly. Your last session will be recovered.</p>
+
+  <div id="progress" class="progress" role="status" aria-live="polite" hidden>
+    <div id="bar" class="bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100">
+      <span id="progressBar"></span>
+    </div>
+    <p id="progressText" class="progress-text"></p>
+  </div>
+
+  <div id="bridgeError" class="error" role="alert" aria-live="assertive" hidden>
+    <p id="bridgeErrorText">Kani's lock bridge is not available.</p>
+    <p class="hint">Open this screen from Kani to unlock the vault.</p>
+  </div>
+
+  <section id="unlockView" class="view">
+    <form id="unlockForm" novalidate>
+      <label class="field" for="secret">
+        <span>Password or PIN</span>
+        <input id="secret" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" autofocus aria-describedby="subtitle">
+      </label>
+      <div id="error" class="error" role="alert" aria-live="assertive" hidden>
+        <p id="errorText"></p>
+        <p id="errorHint" class="hint" aria-live="off" hidden></p>
+      </div>
+      <button id="unlockBtn" class="primary" type="submit">Unlock Kani</button>
+    </form>
+    <div class="foot">
+      <button id="forgot" class="link" type="button">Forgot password?</button>
+      <button id="quit" class="quit" type="button">Quit Kani</button>
+    </div>
+  </section>
+
+  <section id="recoverView" class="view" aria-label="Recover Kani with your recovery code" hidden>
+    <form id="recoverForm" novalidate>
+      <label class="field" for="recoveryCode">
+        <span>Recovery code</span>
+        <input id="recoveryCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      </label>
+      <div class="grid2">
+        <label class="field" for="newSecret">
+          <span>New password or PIN</span>
+          <input id="newSecret" type="password" autocomplete="new-password">
+        </label>
+        <label class="field" for="confirmSecret">
+          <span>Confirm</span>
+          <input id="confirmSecret" type="password" autocomplete="new-password">
+        </label>
+      </div>
+      <div id="recoverError" class="error" role="alert" aria-live="assertive" hidden>
+        <p id="recoverErrorText"></p>
+        <p id="recoverErrorHint" class="hint" aria-live="off" hidden></p>
+      </div>
+      <div class="actions">
+        <button id="recoverBack" class="quiet" type="button">Back</button>
+        <button id="recoverBtn" class="primary" type="submit">Recover Kani</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="resetView" class="view" aria-label="Reset Kani" hidden>
+    <form id="resetForm" novalidate>
+      <p class="warn">Without a recovery key, this is the only way back in. Bookmarks, history, cookies, saved passwords and open tabs will be erased. This cannot be undone.</p>
+      <label class="field" for="resetWord">
+        <span>Type RESET (capitals) to confirm</span>
+        <input id="resetWord" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="resetHint">
+      </label>
+      <p id="resetHint" class="hint">Capitals only. This cannot be undone.</p>
+      <div id="resetError" class="error" role="alert" aria-live="assertive" hidden>
+        <p id="resetErrorText"></p>
+      </div>
+      <div class="actions">
+        <button id="resetBack" class="quiet" type="button">Back</button>
+        <button id="resetBtn" class="danger" type="submit" disabled>Reset Kani…</button>
+      </div>
+    </form>
+  </section>
+</main>
+<script src="lock.js"></script>
+</body>
+</html>

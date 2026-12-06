@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, Tray, Notification, globalShortcut, ipcMain, nativeTheme, Menu, clipboard, session, desktopCapturer, net, dialog, shell, screen, protocol, nativeImage, webFrameMain } = require('electron');
+const { app, BrowserWindow, WebContentsView, Tray, Notification, globalShortcut, ipcMain, nativeTheme, Menu, clipboard, session, desktopCapturer, net, dialog, shell, screen, protocol, nativeImage, webFrameMain, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -69,6 +69,30 @@ const arg = (name) => {
 };
 // Dev only: --shot=file.png [--do=overview|bar|marks|look|tile] takes a picture of the window and quits.
 const SHOT = arg('shot');
+// The hidden second instance that deletes the plaintext after a quit/lock (see vault-clean-entry.js). It must run
+// before the profile is set, so it never touches the vault or the real profile.
+const VAULT_CLEAN = arg('kani-vault-clean');
+if (VAULT_CLEAN) {
+  require('./vault-clean-entry.js').run();
+  return;
+}
+// Dev only: a profile of its own, so a test browser never touches the real ~/.config/Kani. The vault keeps its
+// bytes next to it (--kani-profile=/tmp/x puts the vault in /tmp/x-vault) and the lock launcher in /tmp/x-lock.
+const KANI_PROFILE = arg('kani-profile');
+if (KANI_PROFILE) {
+  const p = path.resolve(KANI_PROFILE);
+  if (p === path.resolve(os.homedir()) || p === path.parse(p).root) throw new Error('Refusing to use that profile path: ' + p);
+  app.setPath('userData', p);
+  app.setPath('sessionData', p);
+}
+// Kani Vault: when it is on and this run has not been unlocked yet, the launcher asks for the password first and
+// starts the browser only after the profile is back on disk. See vault.js / vault-launcher.js.
+const vault = require('./vault.js');
+const vaultEntry = !SHOT && vault.entryMode({ userDataDir: app.getPath('userData'), argv: process.argv });
+if (vaultEntry) {
+  require('./vault-launcher.js').start(vaultEntry);
+  return;
+}
 // --do=bench with --shot: tools/bench.js reads the BENCH lines this prints (start-up times, requests seen and blocked, memory).
 const BENCH = !!SHOT && arg('do') === 'bench';
 const benchNet = { seen: 0, blocked: 0 };
@@ -241,10 +265,16 @@ const readJson = (name, fallback) => {
   }
 };
 const timers = {};
+const pending = new Map(); // name -> { make, text }: a save the vault must write before it deletes the profile
 function saveSoon(name, make) {
   if (SHOT) return;
+  pending.set(name, { make, text: false });
   clearTimeout(timers[name]);
-  timers[name] = setTimeout(() => fs.writeFile(file(name), JSON.stringify(make()), () => {}), 400);
+  timers[name] = setTimeout(() => {
+    delete timers[name];
+    pending.delete(name);
+    fs.writeFile(file(name), JSON.stringify(make()), () => {});
+  }, 400);
 }
 const trouble = [];
 function troubleNote(line) {
@@ -253,8 +283,24 @@ function troubleNote(line) {
   saveSoonText('net.log', () => trouble.join('\n'));
 }
 function saveSoonText(name, make) {
+  pending.set(name, { make, text: true });
   clearTimeout(timers[name]);
-  timers[name] = setTimeout(() => fs.writeFile(file(name), make(), () => {}), 400);
+  timers[name] = setTimeout(() => {
+    delete timers[name];
+    pending.delete(name);
+    fs.writeFile(file(name), make(), () => {});
+  }, 400);
+}
+// Quit/lock: write every save still waiting on its 400 ms timer, so nothing is lost when the profile is encrypted.
+function flushSaves() {
+  if (SHOT) return;
+  for (const t of Object.values(timers)) clearTimeout(t);
+  for (const [name, { make, text }] of pending) {
+    try {
+      fs.writeFileSync(file(name), text ? make() : JSON.stringify(make()));
+    } catch {}
+  }
+  pending.clear();
 }
 // One window's part of state.json: where it sits, its tabs, and each tiled set's arrangement (tabs named by their
 // place in its list).
@@ -284,6 +330,8 @@ const saveState = () => !quitting && saveSoon('state.json', stateNow);
 function saveNow() {
   if (SHOT) return;
   clearTimeout(timers['state.json']);
+  delete timers['state.json'];
+  pending.delete('state.json');
   try {
     fs.writeFileSync(file('state.json'), JSON.stringify(stateNow()));
   } catch {}
@@ -2293,6 +2341,7 @@ function snapshot() {
     glassTone: glassTone(),
     tree: (tabs.get(activeId) && tabs.get(activeId).group && treeOf(tabs.get(activeId).group)) || null,
     taskGroups: [...taskGroups.values()].map(({ key, label, color, mode }) => ({ key, label, color, mode, ...claude.agentState(key) })),
+    vault: vaultInfo || (vaultInfo = vault.status(vaultUser())),
     pass: pass.status(),
     // The extension bar and Settings > Extensions: actions for the toolbar, every extension for the list.
     exts: (() => {
@@ -3821,6 +3870,7 @@ const KEY_ACTIONS = {
   forward: { was: ['Alt+Right'], run: (wc) => wc && wc.navigationHistory.goForward() },
   nextws: { was: ['Ctrl+Alt+PageDown'], solo: true, run: () => stepWs(1) },
   prevws: { was: ['Ctrl+Alt+PageUp'], solo: true, run: () => stepWs(-1) },
+  lockkani: { was: ['Ctrl+Alt+L'], run: () => lockKani('relaunch') },
 };
 let lastReloadAt = 0;
 let lastReloadId = 0;
@@ -5396,6 +5446,227 @@ function aiAccounts() {
     .filter((a) => a.models.length);
 }
 
+/* ---------- Kani Vault ---------- */
+
+const vaultUser = () => app.getPath('userData');
+const vaultOn = () => vault.status(vaultUser()).enabled;
+// basic_text is a hard-coded key, not OS protection. With it the session key is not written; the password is asked
+// once more at quit instead, so the vault itself stays protected by the password.
+const vaultSafeStorage = () => {
+  try {
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return null;
+    return safeStorage.isEncryptionAvailable() ? safeStorage : null;
+  } catch {
+    return null;
+  }
+};
+let vaultLocking = false;
+let vaultLocked = false;
+let vaultAction = 'exit'; // 'relaunch' when Lock now was picked; 'exit' on a normal quit
+let vaultPassword = ''; // only when safeStorage could not keep the master key for this session
+let vaultInfo = null; // status for the UI; cleared after enable/disable/recovery changes
+
+function vaultTrouble(e) {
+  const known = {
+    WRONG_SECRET: 'Wrong password or PIN.',
+    BAD_SECRET: 'Use at least 6 characters.',
+    BAD_RECOVERY: 'That recovery key is not valid.',
+    NO_SAFE_STORAGE: 'This system cannot keep the key for the rest of the session.',
+  };
+  return known[e && e.code] || (e && e.message) || 'Something went wrong.';
+}
+const vaultSay = (text) => { try { cmd('say', text); } catch {} };
+// askBox gives back one answer as the value itself and several as an array; the vault asks for one secret at a time.
+async function vaultAskSecret(o) {
+  const r = await askBox(o);
+  const v = Array.isArray(r) ? r[0] : r;
+  return typeof v === 'string' && v.length ? v : null;
+}
+
+async function vaultSetup() {
+  const first = await askBox({
+    title: true, who: 'Kani Vault',
+    msg: 'Choose a password or PIN (at least 6 characters). Kani will ask for it every time it starts. Caches are not kept. If you forget it and made no recovery key, the vault cannot be opened.',
+    fields: [{ label: 'Password or PIN', secret: true }, { label: 'Type it again', secret: true }],
+    yes: 'Continue', no: 'Cancel', focus: 'no',
+  });
+  if (!Array.isArray(first)) return;
+  const [password, again] = first;
+  if (password !== again) return void (await askBox({ who: 'Kani Vault', msg: 'The two do not match.', yes: 'OK' }));
+  const rec = await askBox({
+    who: 'Recovery key',
+    msg: 'Create a one-time recovery key? It can unlock Kani if you forget the password. Without one, a forgotten password means starting over.',
+    check: 'Yes, create a recovery key', checked: true, yes: 'Continue', no: 'Not now',
+  });
+  if (!rec) return;
+  try {
+    const out = await vault.enable({ userDataDir: vaultUser(), password, withRecovery: !!(rec.ok && rec.check), safeStorage: vaultSafeStorage() });
+    vaultInfo = null;
+    if (out.recoveryCode) {
+      await askBox({
+        title: true, who: 'Save your recovery key',
+        msg: 'Write this down and keep it somewhere safe. It is shown only once:\n\n' + out.recoveryCode,
+        check: 'I saved it', yes: 'Done', no: 'Done',
+      });
+    }
+    push();
+    const now = await askBox({ who: 'Kani Vault is on', msg: 'Lock now? Your tabs will reopen after you unlock.', yes: 'Lock now', no: 'Later' });
+    if (now === true) lockKani('relaunch');
+    else vaultSay('Kani Vault is on. It locks when Kani quits.');
+  } catch (e) {
+    await askBox({ who: 'Kani Vault', msg: vaultTrouble(e), yes: 'OK' });
+  }
+}
+
+async function vaultOff() {
+  const password = await vaultAskSecret({
+    title: true, who: 'Turn off Kani Vault',
+    msg: 'Enter your password or PIN. Cookies, bookmarks, history and extension data will be readable on disk again.',
+    fields: [{ label: 'Password or PIN', secret: true }], yes: 'Turn off', no: 'Cancel', focus: 'no',
+  });
+  if (!password) return;
+  try {
+    await vault.disable({ userDataDir: vaultUser(), password });
+    vaultInfo = null;
+    push();
+    vaultSay('Kani Vault is off.');
+  } catch (e) {
+    await askBox({ who: 'Kani Vault', msg: vaultTrouble(e), yes: 'OK' });
+  }
+}
+
+async function vaultChange() {
+  const r = await askBox({
+    title: true, who: 'Change password or PIN',
+    msg: 'Enter the current one, then the new one twice. The recovery key (if any) keeps working.',
+    fields: [{ label: 'Current password or PIN', secret: true }, { label: 'New password or PIN', secret: true }, { label: 'New one again', secret: true }],
+    yes: 'Change', no: 'Cancel', focus: 'no',
+  });
+  if (!Array.isArray(r)) return;
+  if (r[1] !== r[2]) return void (await askBox({ who: 'Kani Vault', msg: 'The two new ones do not match.', yes: 'OK' }));
+  try {
+    await vault.changePassword({ userDataDir: vaultUser(), current: r[0], next: r[1] });
+    vaultSay('Password changed.');
+  } catch (e) {
+    await askBox({ who: 'Kani Vault', msg: vaultTrouble(e), yes: 'OK' });
+  }
+}
+
+async function vaultRecovery() {
+  const password = await vaultAskSecret({
+    title: true, who: 'Recovery key',
+    msg: 'Enter your password or PIN to create a new recovery key. The old one stops working.',
+    fields: [{ label: 'Password or PIN', secret: true }], yes: 'Create', no: 'Cancel', focus: 'no',
+  });
+  if (!password) return;
+  try {
+    const out = await vault.rotateRecovery({ userDataDir: vaultUser(), password });
+    vaultInfo = null;
+    await askBox({
+      title: true, who: 'Save your recovery key',
+      msg: 'Write this down and keep it somewhere safe. It is shown only once:\n\n' + out.recoveryCode,
+      check: 'I saved it', yes: 'Done', no: 'Done',
+    });
+    push();
+  } catch (e) {
+    await askBox({ who: 'Kani Vault', msg: vaultTrouble(e), yes: 'OK' });
+  }
+}
+
+function vaultManage() {
+  const st = vault.status(vaultUser());
+  if (!st.enabled) return void vaultSetup();
+  menu.popup(win, [
+    { label: 'Lock now', click: () => lockKani('relaunch') },
+    { label: 'Change password or PIN…', click: () => void vaultChange() },
+    { label: st.hasRecovery ? 'Replace recovery key…' : 'Create recovery key…', click: () => void vaultRecovery() },
+    { type: 'separator' },
+    { label: 'Turn off Kani Vault…', click: () => void vaultOff() },
+  ]);
+}
+
+// The lock happens after every window is closed and state.json is written, but before the process goes.
+function lockKani(action = 'relaunch') {
+  if (!vaultOn() || vaultLocking) return;
+  vaultAction = action;
+  app.quit();
+}
+
+// Chromium can recreate cache/network files for a moment after the last window closes. Leave a claim next to the
+// profile, then start a hidden second Kani process that waits for this one to exit, deletes the plaintext, and (for
+// Lock now) starts the launcher. The vault is already durable at this point.
+function vaultCleanupLeftover(then) {
+  const profile = vaultUser();
+  const claim = profile + '.cleanup';
+  try {
+    fs.writeFileSync(claim, String(process.pid), { mode: 0o600 });
+  } catch {
+    return false;
+  }
+  // Debug ports would collide with the process that is still exiting; the next launcher does not need them.
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--kani-vault') && !a.startsWith('--kani-profile=') && !/^--(inspect|remote-debugging-port)(=|$)/.test(a));
+  try {
+    const child = require('child_process').spawn(
+      process.execPath,
+      [...args, `--kani-vault-clean=${profile}`, `--kani-vault-clean-pid=${process.pid}`, `--kani-vault-then=${then || 'exit'}`],
+      { detached: true, stdio: 'ignore' },
+    );
+    child.unref();
+    return true;
+  } catch {
+    try { fs.rmSync(claim, { force: true }); } catch {}
+    return false;
+  }
+}
+
+async function vaultFinishQuit() {
+  vaultLocking = true;
+  // A prevented quit can hang forever if a promise never settles. Never leave the app running with a plaintext
+  // profile after the user asked to lock/quit.
+  const watchdog = setTimeout(() => {
+    try { dialog.showErrorBox('Kani could not lock', 'Locking took too long. Kani will close; the next start will recover the session.'); } catch {}
+    app.exit(1);
+  }, 20000);
+  try {
+    // The renderer's last cookie write reaches the network service asynchronously; give it a moment before flushing.
+    await new Promise((r) => setTimeout(r, 250));
+    flushSaves();
+    await Promise.all(allSes().map((s) => s.cookies.flushStore().catch(() => {})));
+    for (const s of allSes()) {
+      try { if (typeof s.flushStorageData === 'function') s.flushStorageData(); } catch {}
+    }
+    try { read.close(); } catch {}
+    // Chromium keeps a few small files open until the last moment; let them settle before walking the tree.
+    await new Promise((r) => setTimeout(r, 100));
+    try {
+      await vault.lock({ userDataDir: vaultUser(), safeStorage: vaultSafeStorage() });
+    } catch (e) {
+      if (!e || e.code !== 'NO_SESSION_KEY') throw e;
+      const pw = vaultPassword || await vaultAskSecret({
+        title: true, who: 'Lock Kani', msg: 'Enter your password or PIN to finish locking.',
+        fields: [{ label: 'Password or PIN', secret: true }], yes: 'Lock', no: 'Cancel', focus: 'no',
+      });
+      if (!pw) throw new Error('Lock cancelled');
+      await vault.lockWithPassword({ userDataDir: vaultUser(), password: pw });
+    }
+    vaultLocked = true;
+    const spawned = vaultCleanupLeftover(vaultAction === 'relaunch' ? 'lock' : 'exit');
+    if (!spawned && vaultAction === 'relaunch') {
+      // The cleaner is how Lock now gets back to the launcher. If it could not start, start the launcher directly;
+      // any leftover plaintext is dealt with on the next unlock.
+      const args = process.argv.slice(1).filter((a) => !a.startsWith('--kani-vault=') && !a.startsWith('--kani-profile='));
+      app.relaunch({ args: [...args, `--kani-profile=${vaultUser()}`] });
+    }
+    clearTimeout(watchdog);
+    app.exit(0);
+  } catch (e) {
+    vaultLocking = false;
+    clearTimeout(watchdog);
+    try { dialog.showErrorBox('Kani could not lock', vaultTrouble(e)); } catch {}
+    app.exit(1);
+  }
+}
+
 function setupIpc() {
   // Every message must come from the UI itself, and acts on the window it came from.
   const on = (ch, fn) =>
@@ -5596,6 +5867,8 @@ function setupIpc() {
   on('nav:reload', () => reloadTab(tabs.get(activeId)));
   on('page:focus', () => activeWc() && activeWc().focus());
   on('ui:zoom', (by) => zoomBy(+by || 0));
+  on('vault:manage', () => vaultManage());
+  on('vault:lock', () => lockKani('relaunch'));
   on('settings:set', (patch) => {
     // Not a setting: Look says it is waiting for a new shortcut (or has stopped waiting).
     if (patch && 'keyCapture' in patch) return void (keyCapture = !!patch.keyCapture);
@@ -8613,6 +8886,8 @@ app.whenReady().then(() => {
         { label: 'Open Kani', click: openKani },
         { label: 'New tab', click: () => (openKani(), createTab('')) },
         { type: 'separator' },
+        { label: 'Kani Vault…', click: () => (openKani(), vaultManage()) },
+        { type: 'separator' },
         { label: 'Quit Kani', click: () => app.quit() },
       ]),
     );
@@ -8621,6 +8896,26 @@ app.whenReady().then(() => {
 });
 app.on('will-quit', () => tray && tray.destroy());
 app.on('will-quit', () => chat.stop());
+// Last, so the other shutdown work has run. With the vault on, closing the app locks it first: flush, encrypt, then exit.
+app.on('before-quit', async (e) => {
+  if (vaultLocked || vaultLocking || !vaultOn() || vaultPassword) return;
+  const st = vault.status(vaultUser());
+  if (st.sessionKey) return;
+  if (!win || win.isDestroyed()) return;
+  e.preventDefault();
+  const password = await vaultAskSecret({
+    title: true, who: 'Lock Kani', msg: 'This system could not keep the key for the session. Enter your password or PIN once more to lock Kani.',
+    fields: [{ label: 'Password or PIN', secret: true }], yes: 'Lock and quit', no: 'Cancel', focus: 'no',
+  });
+  if (!password) return;
+  vaultPassword = password;
+  app.quit();
+});
+app.on('will-quit', (e) => {
+  if (vaultLocked || vaultLocking || !vaultOn()) return;
+  e.preventDefault();
+  void vaultFinishQuit();
+});
 // --do=chat: made-up T3 projects and chats too
 function shotT3(op) {
   const back = (min) => new Date(Date.now() - min * 60000).toISOString();

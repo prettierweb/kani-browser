@@ -1570,6 +1570,7 @@ function actions() {
   add('Report a bug', '> bug', () => reportBug());
   add('Settings', 'Ctrl+,', () => openLook('settings'), { stay: true });
   add('Look', '', () => openLook('look'), { stay: true });
+  add('Lock Kani', 'Ctrl+Alt+L', () => api.send('vault:lock'));
   if (S.pass.state === 'ready') add('Proton Pass', 'Ctrl+Shift+X', () => api.send('pass:open'));
   if (t) add('Find on this page', 'Ctrl+F', () => openFind());
   if (t && t.url) add('Emoji', 'Ctrl+.', () => setTimeout(() => openEmoji({ page: true }), 250));
@@ -5773,7 +5774,9 @@ let setCat = 'general'; // the group of Settings in view
 let lookMore = false; // the lines under Adjust are open (kept while Kani runs, and in localStorage)
 let lookContainers = null; // redraws Settings > Containers when the workspace list changes in main
 let lookExtensions = null; // redraws Settings > Extensions when one is installed, pinned or removed
+let lookVault = null; // redraws Settings > Security when the vault is turned on or off in main
 const wsSig = (s) => JSON.stringify(((s && s.workspaces) || []).map((x) => [x.id, x.name, x.color, x.isolated, x.proxy, x.traffic]));
+const vaultSig = (s) => JSON.stringify([!!(s && s.vault && s.vault.enabled), !!(s && s.vault && s.vault.hasRecovery)]);
 try {
   lookMore = localStorage.getItem('kani_look_adjust') === '1';
 } catch {}
@@ -5911,6 +5914,7 @@ function buildLook() {
     ['Find on page', 'Ctrl+F', 'find'], ['Reload', 'Ctrl+R', 'reload'], ['Back', 'Alt+Left', 'back'], ['Forward', 'Alt+Right', 'forward'], ['Bigger, smaller, normal size', 'Ctrl +, Ctrl -, Ctrl+0'],
     ['Whole screen', 'F11'], ['Compact: the tab bar out of sight', 'Ctrl+Shift+S', 'compact'], ['Desktop and phone side by side', 'Ctrl+Shift+M', 'twin'],
     ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['View source', 'Ctrl+U'], ['Inspect', 'F12'],
+    ['Lock Kani', 'Ctrl+Alt+L', 'lockkani'],
   ];
   // Clearing takes two clicks: the first one says what you lose.
   const clearBtn = (label, warn, kind) => {
@@ -6738,6 +6742,16 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     presets,
   );
   const perms = Object.keys(S.settings.perms || {});
+  // Turning the vault on or off leaves this panel open, so its row is built from S.vault again when that changes.
+  const vaultBox = h('div');
+  const paintVault = () => {
+    const v = S.vault || {};
+    vaultBox.replaceChildren(v.enabled
+      ? row('Kani Vault', 'On. Cookies, bookmarks, history, extension data and site data are encrypted at rest. Kani asks for your password or PIN when it starts; caches are not kept.' + (v.hasRecovery ? ' A recovery key is set.' : ' No recovery key.'), btn('Lock now', () => api.send('vault:lock')), btn('Manage…', () => api.send('vault:manage'), 'Change the password, create a recovery key, or turn the vault off'))
+      : row('Kani Vault', 'Off. Turn it on to encrypt cookies, bookmarks, history, extension data and site data with a password or PIN asked at every restart. Caches are not kept.', btn('Turn on…', () => api.send('vault:manage'))));
+  };
+  paintVault();
+  lookVault = () => vaultBox.isConnected && paintVault();
   const groups = [
     ['general', 'General', [
       row('Search with', 'Where words typed in the bar go.', seg('search', Object.entries(ENGINES))),
@@ -6760,6 +6774,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
         h('div', { class: 'sctl' }, h('button', { class: 'opt', title: 'Find and install extensions', onclick: () => api.send('ext:store') }, 'Open Chrome Web Store'))),
       h('div', { class: 'sblock' }, extBox),
     ]],
+    ['security', 'Security', [vaultBox]],
     ['containers', 'Containers', [
       h('div', { class: 'srow' },
         h('div', { class: 'stxt' }, h('b', null, 'Containers'), h('span', null, 'Every workspace at the top of the strip is a container. Each can keep its own sign-ins and decide which sites it keeps; Main is the shared one. A page that does not belong opens in the container you choose, and a site a container lists in Only listed opens there from Main too.')),
@@ -7492,6 +7507,8 @@ api.on('state', (s) => {
   if (was && lookContainers && wsSig(was) !== wsSig(S)) lookContainers();
   // Settings > Extensions follows an install, a pin or a removal (it checks the list itself).
   if (was && lookExtensions) lookExtensions();
+  // Settings > Security follows the vault: turning it on or off in the panel that is showing must change that row.
+  if (was && lookVault && vaultSig(was) !== vaultSig(S)) lookVault();
   // A colour being dragged on Look's pad is saved when it is let go: until then it lies over what main knows.
   if (padLive) Object.assign(S.settings, padLive);
   chromeSync();
