@@ -27,7 +27,7 @@
   const top = Math.round(c.y + c.h + 24);
   const fences = [0, 1, 2].map((i) => ({ id: 'f' + i, name: 'Row ' + i, x: Math.round(wr.width / 2 - 300 + i * 200), y: top, items: site }));
   fences.push({ id: 'corner', name: 'Corner', x: Math.round(wr.width - 168 - 24), y: 24, items: site });
-  localStorage.setItem('kani_home_layout', JSON.stringify({ pos: { dock: { x: 0, y: Math.round(c.y - 24 - d.h - d.y) } }, fences, ref: { w: home.clientWidth, h: home.clientHeight, base: { center: c, dock: d } } }));
+  localStorage.setItem('kani_home_layout', JSON.stringify({ pos: { dock: { x: 0, y: Math.round((c.y - 24 - d.h) / 24) * 24 - Math.round(d.y) } }, fences, ref: { w: home.clientWidth, h: home.clientHeight, base: { center: c, dock: d } } }));
   const read = async () => {
     home = await open();
     const w = home.getBoundingClientRect();

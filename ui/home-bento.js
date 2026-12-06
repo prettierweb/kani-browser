@@ -879,7 +879,7 @@
       // places them (both centred across; the dock at the bottom, Clock + Search a little above the middle).
       const was = (k) => (ref.base && ref.base[k]) || { ...now.base[k], x: now.base[k].x + (ref.w - now.w) / 2, y: now.base[k].y + (ref.h - now.h) * (k === 'dock' ? 1 : 0.46) };
       const mid = (b) => [b.x + b.w / 2, b.y + b.h / 2];
-      const [ax, ay] = mid(now.base.center);
+      const [ax] = mid(now.base.center);
       const [rx, ry] = mid(was('center'));
       const axis = (v, size, refRoom, nowRoom, d) => {
         const lo = v;
@@ -888,7 +888,12 @@
         if (hi <= EDGE) return nowRoom - size - hi;
         return v + d;
       };
-      return { now, was, at: (x, y, w, h) => ({ x: axis(x, w, ref.w, now.w, ax - rx), y: axis(y, h, ref.h, now.h, ay - ry) }) };
+      // Up and down, a thing above Clock + Search goes with its top and one below with its bottom: the date is
+      // set smaller in a smaller window, and the gap to the nearer side is the one that is seen.
+      const c0 = was('center');
+      const c1 = now.base.center;
+      const dy = (y, h) => (y + h / 2 < ry ? c1.y - c0.y : c1.y + c1.h - c0.y - c0.h);
+      return { now, was, at: (x, y, w, h) => ({ x: axis(x, w, ref.w, now.w, ax - rx), y: axis(y, h, ref.h, now.h, dy(y, h)) }) };
     };
     const inside = (v0, size, room) => Math.max(0, Math.min(Math.round(v0), Math.floor(room - size)));
     // A change made at another size than the layout was arranged at: what the change did not touch is written again

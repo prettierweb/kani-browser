@@ -7,7 +7,7 @@
 (async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const lay = JSON.parse(localStorage.getItem('kani_home_layout') || '{}');
-  lay.pos = { ...(lay.pos || {}), dock: { x: 0, y: -720 } };
+  lay.pos = { ...(lay.pos || {}), dock: { x: 0, y: -684 } }; // 36 less than before the bookmark bar took that much of home's height
   localStorage.setItem('kani_home_layout', JSON.stringify(lay));
   document.querySelector('#plus').click();
   await wait(2000);
