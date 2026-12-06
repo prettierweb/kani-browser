@@ -310,7 +310,10 @@
     // Up next: the next events from his calendar feeds (main reads the .ics, cal:events). Hidden with no calendar.
     const nextEl = h('div', { class: 'gs-next', hidden: '' });
     const dispatch = h('div', { class: 'gs-dispatch' }, slot, aiEl);
-    const center = h('div', { class: 'gs-center' }, date ? h('div', { class: 'gs-date' }, date) : null, dispatch, keysEl, nextEl);
+    const dateEl = date ? h('div', { class: 'gs-date' }, date) : null;
+    // The weather chip under the date: it stays out of sight until Edit Home turns it on.
+    const weatherEl = window.KaniHomeWidgets.chip({ h, api, cfg: () => (typeof S !== 'undefined' && S.settings && S.settings.homeWeather) || {} });
+    const center = h('div', { class: 'gs-center' }, dateEl, weatherEl, dispatch, keysEl, nextEl);
 
     /* ---------- left rail: localhost ---------- */
     const localBody = h('div', { class: 'gs-list' }, empty('Checking localhost…'));
@@ -1219,6 +1222,113 @@
         ),
       );
 
+    // Date & Weather: the language and shape of the big date, and the local temperature beside it. Changing a
+    // A pick writes the date at once, so the panel stays open and the title behind it changes as you pick.
+    let dateOpen = false;
+    const datePanel = () => {
+      const cfg = (typeof S !== 'undefined' && S.settings && S.settings.homeDate) || {};
+      const wx = (typeof S !== 'undefined' && S.settings && S.settings.homeWeather) || {};
+      let cur = { lang: cfg.lang || '', format: cfg.format || 'wd' };
+      let wcur = { on: wx.on === true, place: wx.place || '', unit: wx.unit === 'f' ? 'f' : 'c' };
+      const preview = h('span', { class: 'gs-datepreview' }, window.KaniHomeWidgets.title(new Date(), cur.lang, cur.format));
+      const putDate = (patch) => {
+        cur = { ...cur, ...patch };
+        if (typeof S !== 'undefined' && S.settings) S.settings.homeDate = cur;
+        api.send('settings:set', { homeDate: cur });
+        const text = window.KaniHomeWidgets.title(new Date(), cur.lang, cur.format);
+        preview.textContent = text;
+        if (dateEl) dateEl.textContent = text;
+      };
+      const putWx = (patch, redraw = true) => {
+        wcur = { ...wcur, ...patch };
+        if (typeof S !== 'undefined' && S.settings) S.settings.homeWeather = wcur;
+        api.send('settings:set', { homeWeather: wcur });
+        if (redraw) drawBar();
+      };
+      // A picker is a button and Kani's own menu, not a <select>: the native list is the system's white, and this
+      // panel should be the Look's. The button shows the choice; the tick is in the list.
+      const picker = (value, options, take) => {
+        const label = (options.find(([v]) => v === value) || [null, value])[1];
+        return h(
+          'button',
+          {
+            class: 'gs-pick-btn',
+            'aria-haspopup': 'menu',
+            onclick: (e) => o.menu && o.menu(options.map(([v, n]) => [(v === value ? '✓ ' : '') + n, () => (take(v), drawBar())]), e),
+          },
+          h('span', null, label),
+          h('i', { class: 'gs-chev', 'aria-hidden': 'true' }),
+        );
+      };
+      const lang = picker(cur.lang, window.KaniHomeWidgets.LANGS, (v) => putDate({ lang: v }));
+      const shape = picker(cur.format, window.KaniHomeWidgets.FORMATS, (v) => putDate({ format: v }));
+      const on = h('span', { class: 'gs-eb-size' }, ...[true, false].map((v) => h('button', { class: wcur.on === v ? 'on' : '', onclick: () => putWx({ on: v }) }, v ? 'On' : 'Off')));
+      const unit = h('span', { class: 'gs-eb-size' }, ...[['c', '°C'], ['f', '°F']].map(([v, n]) => h('button', { class: wcur.unit === v ? 'on' : '', onclick: () => putWx({ unit: v }) }, n)));
+      const place = h('input', { class: 'gs-pick-q', placeholder: 'My place (left empty: this machine)', value: wcur.place, spellcheck: 'false' });
+      const nowEl = h('span', { class: 'gs-wxnow' }, '');
+      let wxSeq = 0;
+      let wxTimer = 0;
+      // The temperature for what is in the field: the chip shows it, and this line says what was found (or not),
+      // so a place can be checked without leaving the panel.
+      const look = () => {
+        const p = place.value.trim();
+        const n = ++wxSeq;
+        nowEl.title = '';
+        if (!wcur.on) return void (nowEl.textContent = '');
+        nowEl.textContent = 'Looking up ' + (p || 'this place') + '…';
+        api
+          .invoke('weather', { on: true, place: p, unit: wcur.unit })
+          .then((r) => {
+            if (n !== wxSeq || !nowEl.isConnected) return;
+            if (!r || !r.ok) {
+              nowEl.textContent = 'No weather for ' + (p || 'this place') + '.';
+              nowEl.title = (r && r.error) || '';
+              return;
+            }
+            nowEl.textContent = (r.place ? r.place + ' · ' : '') + window.KaniHomeWidgets.temp(r.temp, wcur.unit) + ' ' + window.KaniHomeWidgets.text(r.code);
+          })
+          .catch(() => {
+            if (n === wxSeq && nowEl.isConnected) nowEl.textContent = 'Could not reach the weather service.';
+          });
+      };
+      const commit = (redraw = false) => {
+        clearTimeout(wxTimer);
+        const v = place.value.trim();
+        if (v !== wcur.place) {
+          putWx({ place: v }, redraw);
+          look();
+        }
+      };
+      // A field with words in it keeps Escape and Enter to itself. Typing a city is enough: half a second after the
+      // last letter it is looked up and the chip is refreshed; Enter or leaving the field asks at once.
+      place.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commit();
+      });
+      place.addEventListener('input', () => {
+        clearTimeout(wxTimer);
+        const v = place.value.trim();
+        // Say what is being looked up at once, before the half second is out.
+        if (wcur.on && v !== wcur.place) nowEl.textContent = 'Looking up ' + (v || 'this place') + '…';
+        wxTimer = setTimeout(() => place.isConnected && commit(), 800);
+      });
+      place.addEventListener('blur', () => commit());
+      const box = h(
+        'div',
+        { class: 'gs-calpop gs-datepop', oncontextmenu: (e) => e.stopPropagation() },
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, 'Language'), lang),
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, 'Date'), shape),
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, ''), preview),
+        h('div', { class: 'gs-wxrow gs-wxtop' }, h('span', { class: 'gs-wxlbl' }, 'Weather'), on, h('span', { class: 'gs-meta' }, 'The local temperature, with an icon for sun, rain, snow or storm.')),
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, 'Place'), place),
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, ''), nowEl),
+        h('div', { class: 'gs-wxrow' }, h('span', { class: 'gs-wxlbl' }, 'Units'), unit),
+        h('span', { class: 'gs-meta' }, 'Open-Meteo needs no key. Left empty, the place comes from this machine’s network address, once; nothing is sent until the weather is on.'),
+      );
+      look();
+      return box;
+    };
+
     // The bar at the top while editing: what you add, how home looks, Undo and Reset, and Done.
     const barEl = h('div', { class: 'gs-editbar', role: 'toolbar', 'aria-label': 'Edit Home' });
     const relay = () => {
@@ -1348,8 +1458,9 @@
           { class: 'gs-eb-group' },
           h('span', { class: 'gs-eb-lbl' }, 'Tiles'),
           h('span', { class: 'gs-eb-size', role: 'group', 'aria-label': 'Tile size', title: 'How big the tiles are, in the dock and in fences' }, ...Object.keys(SIZES).map((k) => h('button', { class: L.size === k ? 'on' : '', title: SIZES[k] + 'px icons', onclick: () => ((L.size = k), save('changed the tile size'), relay(), drawBar()) }, k.toUpperCase()))),
-          h('button', { class: wallOpen ? 'on' : '', title: 'Put a picture behind home', onclick: () => ((wallOpen = !wallOpen), (calOpen = false), drawBar()) }, 'Wallpaper'),
-          h('button', { class: calOpen ? 'on' : '', title: 'Show what is next in your calendar on home', onclick: () => ((calOpen = !calOpen), (wallOpen = false), drawBar(), calOpen && barEl.querySelector('.gs-calpop input').focus()) }, cal.urls.length ? 'Calendar · ' + cal.urls.length : 'Calendar'),
+          h('button', { class: wallOpen ? 'on' : '', title: 'Put a picture behind home', onclick: () => ((wallOpen = !wallOpen), (calOpen = dateOpen = false), drawBar()) }, 'Wallpaper'),
+          h('button', { class: calOpen ? 'on' : '', title: 'Show what is next in your calendar on home', onclick: () => ((calOpen = !calOpen), (wallOpen = dateOpen = false), drawBar(), calOpen && barEl.querySelector('.gs-calpop input').focus()) }, cal.urls.length ? 'Calendar · ' + cal.urls.length : 'Calendar'),
+          h('button', { class: dateOpen ? 'on' : '', title: 'The language and shape of the date, and the local weather beside it', onclick: () => ((dateOpen = !dateOpen), (wallOpen = calOpen = false), drawBar()) }, 'Date & Weather'),
         ),
         h(
           'span',
@@ -1359,7 +1470,7 @@
           h('button', { title: 'Everything back to the centred layout, medium tiles. Fences keep their shortcuts. Undo brings it back.', onclick: reset }, 'Reset'),
         ),
         h('button', { class: 'gs-eb-done', title: 'Leave edit mode (Esc)', onclick: () => setEdit(false) }, 'Done'),
-        ...(calOpen ? [calPanel()] : wallOpen ? [wallPanel()] : []),
+        ...(calOpen ? [calPanel()] : wallOpen ? [wallPanel()] : dateOpen ? [datePanel()] : []),
       );
       clampPop();
     };
@@ -1386,7 +1497,7 @@
         editEsc = (e) => wrap.isConnected && wrap.clientWidth && (e.preventDefault(), e.stopPropagation(), setEdit(false));
         // Ctrl+Z: a field with words in it keeps its own undo; anywhere else it takes the last layout change back
         histKey = (e) => wrap.isConnected && wrap.clientWidth && hist.length && !(e.target && e.target.matches && e.target.matches('input, textarea') && e.target.value) && (e.preventDefault(), e.stopPropagation(), undo());
-      } else calOpen = wallOpen = false;
+      } else calOpen = wallOpen = dateOpen = false;
       for (const v of fenceEls.values()) v.draw();
     };
     editBtn.onclick = () => setEdit(!editing);

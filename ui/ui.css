@@ -1079,14 +1079,14 @@ body.gstudio #stage:has(> #home:not([hidden])) #panes { visibility: hidden; }
   display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(240px, 300px); grid-template-rows: minmax(0, 1fr) auto;
   gap: 18px 24px; padding: 18px 18px 16px;
 }
-.gs-rail, .gs-dock, .gs-fence, .gs-next {
+.gs-rail, .gs-dock, .gs-fence, .gs-next, .gs-weather {
   background: color-mix(in oklch, var(--a2) 78%, transparent);
   border: 1px solid color-mix(in oklch, var(--b) 11%, transparent);
   box-shadow: 0 4px 10px -6px rgb(0 0 0 / .35), inset 0 1px 0 color-mix(in oklch, var(--b) 9%, transparent);
 }
-body.glass .gs-rail, body.glass .gs-dock, body.glass .gs-fence, body.glass .gs-next { /* slop-ok: Sean picked the frosted Glass Studio concept; matches body.glass #sheet */ background: color-mix(in oklch, var(--a) 46%, transparent); -webkit-backdrop-filter: blur(22px) saturate(1.2); backdrop-filter: blur(22px) saturate(1.2); }
+body.glass .gs-rail, body.glass .gs-dock, body.glass .gs-fence, body.glass .gs-next, body.glass .gs-weather { /* slop-ok: Sean picked the frosted Glass Studio concept; matches body.glass #sheet */ background: color-mix(in oklch, var(--a) 46%, transparent); -webkit-backdrop-filter: blur(22px) saturate(1.2); backdrop-filter: blur(22px) saturate(1.2); }
 /* Clear: no frosting of our own (Chromium paints a backdrop blur black over a see-through window), only a veil */
-body.clear .gs-rail, body.clear .gs-dock, body.clear .gs-fence, body.clear .gs-next { background: color-mix(in oklch, var(--a) 42%, transparent); border-color: color-mix(in oklch, var(--b) 16%, transparent); box-shadow: inset 0 1px 0 color-mix(in oklch, var(--b) 12%, transparent); }
+body.clear .gs-rail, body.clear .gs-dock, body.clear .gs-fence, body.clear .gs-next, body.clear .gs-weather { background: color-mix(in oklch, var(--a) 42%, transparent); border-color: color-mix(in oklch, var(--b) 16%, transparent); box-shadow: inset 0 1px 0 color-mix(in oklch, var(--b) 12%, transparent); }
 .gs-rail { min-height: 0; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: hidden auto; scrollbar-width: none; transition: opacity .2s; }
 .gs-rail::-webkit-scrollbar { display: none; }
 .gs-left { grid-column: 1; grid-row: 1; }
@@ -1138,6 +1138,19 @@ body.clear .gs-rail, body.clear .gs-dock, body.clear .gs-fence, body.clear .gs-n
 /* centre: the search + AI dispatch bar */
 .gs-center { grid-column: 2; grid-row: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; padding-bottom: 8vh; }
 .gs-date { font-size: clamp(30px, 3.4vw, 52px); line-height: 1.05; font-weight: 700; font-stretch: 75%; color: var(--b); text-align: center; }
+/* The local weather under the date: out of sight until Edit Home turns it on. */
+.gs-weather { position: relative; display: inline-flex; align-items: center; gap: 8px; margin-top: -6px; padding: 5px 13px 5px 9px; border-radius: 99px; font-size: 12.5px; color: var(--b2); white-space: nowrap; }
+.gs-weather[hidden] { display: none; }
+.gs-weather svg { flex: none; width: 19px; height: 19px; stroke-width: 1.4; }
+.gs-weather b { font-size: 14px; font-weight: 650; color: var(--b); font-variant-numeric: tabular-nums; }
+.gs-weather .wx-txt { font-weight: 550; color: var(--b); }
+.gs-weather .wx-place { color: var(--b2); opacity: .8; }
+.gs-weather .wx-place::before { content: '\00B7'; margin-right: 6px; opacity: .7; }
+.gs-weather .wx-load { opacity: .7; }
+/* Wild has no centre column: the weather sits in the empty corner under the scene list. */
+body.wild #home .gs-weather { position: absolute; right: 40px; bottom: 32px; margin: 0; background: rgb(0 0 0 / .3); border-color: rgb(255 255 255 / .14); box-shadow: none; }
+body.wild #home .gs-weather b, body.wild #home .gs-weather .wx-txt { color: #f4f0e8; }
+body.wild #home .gs-weather .wx-place { color: #f4f0e8a0; }
 /* the field never squeezes under 180px: when the middle is too narrow for both, the AI buttons go under it */
 .gs-dispatch { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; width: min(1000px, 100%); }
 .gs-slot {
@@ -1251,7 +1264,7 @@ body.clear .gs-rename-pop { background: color-mix(in oklch, var(--gt, var(--a)) 
 @media (prefers-reduced-motion: reduce) { .gs-app.fresh, .gs-undo, .gs-pick, .gs-rename-pop { animation: none; } .gs-keys, .gs-pick-row { transition: none; } }
 
 /* typing in the bar: the rails and dock step back, the dispatch bar stays */
-#home.typing .gs-rail, #home.typing .gs-dock, #home.typing .gs-date, #home.typing .gs-keys, #home.typing .gs-flow, #home.typing .gs-editbtn, #home.typing .gs-fence, #home.typing .gs-next { opacity: .22; }
+#home.typing .gs-rail, #home.typing .gs-dock, #home.typing .gs-date, #home.typing .gs-weather, #home.typing .gs-keys, #home.typing .gs-flow, #home.typing .gs-editbtn, #home.typing .gs-fence, #home.typing .gs-next { opacity: .22; }
 
 /* folding a rail: ‹ / › in its head folds it to a slim pill on its edge; the pill opens it again (kani_rails_v1) */
 .gs { transition: grid-template-columns .28s cubic-bezier(.2, .8, .2, 1); }
@@ -1348,6 +1361,18 @@ body.clear .gs-wall { opacity: .62; } /* Clear: the desktop still shows through 
 .gs-wallpop .gs-calrow > .gs-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gs-wallpop .gs-calrow > span:first-child { flex: none; }
 .gs-wall-tint { margin: 0; }
+/* Edit Home > Date & Weather */
+.gs-datepop { width: min(430px, 100%); }
+.gs-wxrow { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.gs-wxlbl { flex: none; width: 62px; font-size: 11.5px; font-weight: 600; color: var(--b2); }
+.gs-pick-btn { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 550; color: var(--b); text-align: left; background: color-mix(in oklch, var(--b) 8%, transparent); border: 1px solid color-mix(in oklch, var(--b) 14%, transparent); transition: background .12s, border-color .12s; }
+.gs-pick-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-pick-btn:hover, .gs-pick-btn:focus-visible { background: color-mix(in oklch, var(--b) 13%, transparent); border-color: color-mix(in oklch, var(--b) 20%, transparent); outline: none; }
+.gs-chev { flex: none; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; opacity: .55; }
+.gs-datepreview { font-size: 12.5px; font-weight: 600; color: var(--b); }
+.gs-wxnow { flex: 1; min-width: 0; min-height: 15px; font-size: 11.5px; line-height: 1.35; color: var(--b2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-wxtop .gs-meta { flex: 1; line-height: 1.35; }
+.gs-datepop .gs-pick-q { flex: 1; min-width: 0; }
 .gs-calrow { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .gs-calrow .gs-pick-q { flex: 1; min-width: 0; margin: 0; }
 .gs-calrow > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 550; color: var(--b); padding-left: 4px; }

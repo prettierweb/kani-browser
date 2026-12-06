@@ -1958,7 +1958,9 @@ async function showHome(quiet) {
       })
       .catch(() => {});
   const d = homeData;
-  const date = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  // The big date under the search bar: the language and shape picked in Edit Home (or the system's own).
+  const dateCfg = S.settings.homeDate || {};
+  const date = window.KaniHomeWidgets.title(new Date(), dateCfg.lang, dateCfg.format);
   const folders = d.folders;
   // Folders you hid from the home page stay in Bookmarks; the home menu brings them back.
   const hidden = S.settings.hiddenShelves || [];
@@ -2110,9 +2112,14 @@ async function showHome(quiet) {
   // the scenes are picked on the right; Always changing flows through them all.
   const wild = S.settings.material === 'wild';
   const now = new Date();
-  const part = ['night', 'night', 'morning', 'afternoon', 'evening', 'night'][Math.floor(now.getHours() / 4)];
+  // Wild's two lines follow the same language: the weekday and the time of day, then the day and month. Any other
+  // shape has no two lines to fill, so it becomes one.
+  const dateParts = window.KaniHomeWidgets.parts(now, dateCfg.lang);
+  const oneLine = dateCfg.format && dateCfg.format !== 'wd';
   const title = wild
-    ? h('h1', null, h('span', null, now.toLocaleDateString('en-GB', { weekday: 'long' }) + ' ' + part), h('b', null, now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })))
+    ? oneLine
+      ? h('h1', null, h('b', null, date))
+      : h('h1', null, h('span', null, dateParts.weekday + ' ' + dateParts.part), h('b', null, dateParts.dayMonth))
     : h('h1', null, date);
   // Glass Studio (every look but Wild): the search + AI bar in the middle, Localhost left, Mail and AI right, a dock below.
   const studio = !wild && window.KaniHomeBento
@@ -2157,6 +2164,8 @@ async function showHome(quiet) {
       ['Look and settings', () => openSheet('look')],
     ]);
     col.append(box);
+    // The weather sits in the empty corner under the scene list, when it is on.
+    col.append(window.KaniHomeWidgets.chip({ h, api, cfg: () => S.settings.homeWeather || {} }));
   }
   // The same menu anywhere on the home page, the empty sides included.
   homeMenu = () => [
@@ -7508,6 +7517,13 @@ api.on('state', (s) => {
   Wild.set(S.settings.material === 'wild');
   Wild.scene(S.settings.wildScene || 'cycle');
   if (was && was.settings.material !== S.settings.material && (was.settings.material === 'wild' || S.settings.material === 'wild') && !homeEl.hidden) showHome(true);
+  // Home's date line follows its language and shape at once, without redrawing home (that would close Edit Home).
+  if (was && JSON.stringify(was.settings.homeDate) !== JSON.stringify(S.settings.homeDate) && !homeEl.hidden) {
+    const cfg = S.settings.homeDate || {};
+    const text = window.KaniHomeWidgets.title(new Date(), cfg.lang, cfg.format);
+    homeEl.querySelectorAll('.gs-date').forEach((el) => (el.textContent = text));
+    if (S.settings.material === 'wild') showHome(true);
+  }
   if (first) {
     const p = padState();
     if (p.kept[p.start]) setTimeout(() => padPlayOnce(p.kept[p.start]), 600);
