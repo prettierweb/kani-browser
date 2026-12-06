@@ -24,6 +24,9 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
 - Fast clicks on the bar: `--open=<any page> --uijsfile=tools/ui-race-probe.js --uiat=5000 --wait=18500` prints
   `uijs said: {"ok":true,...}`: after double and triple clicks and a close chased by an open, what `ui` says is
   open is what is on screen. Run it after any change to openBar, openSheet or closeUi.
+- Home takes clicks: `--open=<any page> --uijsfile=tools/home-hit-probe.js --uiat=5000 --wait=9500` prints
+  `uijs said: {"ok":true,...}`: with the dock moved up over the clock and search block, its shortcuts, the search
+  field and the AI buttons are each the thing under the pointer. Run it after any z-index or layout change on home.
 - Start-up: `--do=bench` prints BENCH marks in ms. A bare Electron window on this PC is ready-to-show at ~290 ms
   (the graphics process takes ~230 ms, nothing in Kani can shorten that); Kani is ~350 (12-03).
 - New profile does not hang: `--do=probe` on a `--profile` name never used before must print PROBE.
