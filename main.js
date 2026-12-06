@@ -1820,6 +1820,9 @@ function boxOf(wsId) {
     const ses = session.fromPartition('persist:kani-ws-' + x.id);
     // the same rules as the shared session: Shields' headers, permissions, downloads, and the request blocking
     if (setupSes) (setupSes(ses), shield.also(ses));
+    // And its own extension host: Chromium loads extensions per session, so without this a store extension
+    // (SponsorBlock) simply does not exist in a container's tabs. See pass.ensure.
+    pass.ensure(ses).catch(() => {});
     b = { ses, proxy: '', ready: Promise.resolve() };
     boxes.set(x.id, b);
   }
@@ -2197,6 +2200,7 @@ function deleteWs(id) {
   if (was.isolated) {
     const ses = session.fromPartition('persist:kani-ws-' + id);
     boxes.delete(id);
+    pass.forget(ses); // its extension host and its copy of the store extensions go too
     ses.setProxy({ mode: 'system' }).catch(() => {});
     setTimeout(() => (ses.clearStorageData().catch(() => {}), ses.clearCache().catch(() => {})), 500);
   }
@@ -2535,7 +2539,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   wc.once('destroyed', () => (shield.gone(wcId), tabs.get(id) === t && (enter(t.w), closeTab(id))));
   fitUA(wc);
   if (ytHost(hostOf(url))) wc.setUserAgent(HONEST_UA);
-  if (wc.session === session.defaultSession) pass.addTab(wc, win); // the extension lives in the shared session only
+  pass.addTab(wc, win); // pass routes by the tab's session; private (non-persistent) sessions are skipped there
   // whatever the page does is about the window it is in (a tab can move to another one)
   // A sleeping tab's page is a blank one standing in for it: nothing that happens there is about the tab.
   // (a page whose window has gone says nothing more: its last events arrive after the window is destroyed)
@@ -5871,7 +5875,7 @@ function setupIpc() {
       hint: a.badge || '',
       icon: a.icon,
       pin: { on: extPinned(a.id), click: () => setExtPin(a.id, !extPinned(a.id)) },
-      click: () => pass.activate(a.id, extTab(), rect),
+      click: () => pass.activate(a.id, extTab(), rect, win),
     }));
     return [
       ...(rows.length ? rows : [{ label: 'No extensions with a toolbar button', head: true }]),
@@ -5882,7 +5886,7 @@ function setupIpc() {
   };
   const at = (rect) => ({ x: Math.round((rect && rect.x) || 0), y: Math.round(((rect && rect.y) || 0) + ((rect && rect.height) || 0) + 6) });
   on('ext:bar', (rect) => menu.popup(win, extTemplate(rect || {}), { at: at(rect), refresh: () => extTemplate(rect || {}) }));
-  on('ext:click', (id, rect) => pass.activate(id, extTab(), rect || {}));
+  on('ext:click', (id, rect) => pass.activate(id, extTab(), rect || {}, win));
   on('ext:options', (id) => {
     const e = pass.extension(id);
     if (e && e.optionsUrl) createTab(e.optionsUrl);
@@ -8223,12 +8227,15 @@ app.whenReady().then(async () => {
       },
       getWindow: () => win,
       settle: () => shield.settle(),
+      // A container's session gets the store extensions too, from the same folder (pass.ensure calls this).
+      loadStore: (s) => cws.loadAllExtensions(s, storeDir),
       changed: () => push(), // an extension came or went: the bar and Settings follow
     })
       .catch(() => {})
       // After Proton Pass has installed extension support, so store extensions are seen by it too.
       .then(() => storeReady)
       .then(() => cws.loadAllExtensions(ses, storeDir))
+      .then(() => pass.loaded(ses)) // restored tabs that missed a content script get one reload
       .catch((err) => console.error('Chrome Web Store extensions:', err));
   }, 800);
   loadData();
