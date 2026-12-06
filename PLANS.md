@@ -54,6 +54,8 @@ Order inside a section = build order. How to check a feature: VERIFY.md.
 - On the live X chat (shadow root): Tint, Find's Replace.
 - Applications log on a real job site. Connect any AI pictured as Ready and Connected (shot runs have no door).
 - Proton Pass: finishing sign-in back into the extension, the vault, autofill. Needs Sean signed in. Passkeys.
+- 12-06, seen in shot runs only: home keeping its arrangement between his two monitors; an extension's popup in
+  Clear (white ground, the icon closes it); SponsorBlock in a container; the bookmark bar with his real bookmarks.
 - Real screen: drag-to-tile feel, themed menus, permission prompts, YouTube ads after the scriptlet change.
 
 ## Home and bookmarks
