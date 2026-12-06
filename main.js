@@ -99,7 +99,7 @@ else process.on('uncaughtException', (err) => {
   crashLogging = false;
 });
 
-const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
+const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
   ddg: 'https://duckduckgo.com/?q=',
   google: 'https://www.google.com/search?q=',
@@ -5689,8 +5689,10 @@ function setupIpc() {
     }
     // Picture in picture: Chromium's own floating window, or a pane kept inside Kani.
     if (patch && 'pipMode' in patch) patch = { ...patch, pipMode: patch.pipMode === 'kani' ? 'kani' : 'native' };
-    // The bookmark bar under the tabs: always in sight, or hidden (the Bookmarks panel brings it back).
-    if (patch && 'marksBar' in patch) patch = { ...patch, marksBar: patch.marksBar === 'hidden' ? 'hidden' : 'always' };
+    // The bookmark bar under the tabs: always in sight, only on home, or hidden; plus style and alignment.
+    if (patch && 'marksBar' in patch) patch = { ...patch, marksBar: ['always', 'home', 'hidden'].includes(patch.marksBar) ? patch.marksBar : 'always' };
+    if (patch && 'marksBarStyle' in patch) patch = { ...patch, marksBarStyle: ['both', 'compact', 'icons'].includes(patch.marksBarStyle) ? patch.marksBarStyle : 'both' };
+    if (patch && 'marksBarAlign' in patch) patch = { ...patch, marksBarAlign: patch.marksBarAlign === 'center' ? 'center' : 'left' };
     for (const k of Object.keys(DEFAULTS)) if (patch && k in patch) settings[k] = patch[k];
     if (patch && ('aiProvider' in patch || 'aiModel' in patch)) ai.set({ provider: settings.aiProvider, model: settings.aiModel });
     // Websites picked in Look always shows on the page in front: a look once set for that site alone (the palette

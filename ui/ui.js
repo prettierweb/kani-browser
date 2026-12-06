@@ -920,6 +920,7 @@ let mbSeq = 0;
 let mbReady = false;
 let mbTree = [];
 let mbIcons = {};
+let mbOverflow = [];
 
 const mbItem = (n) =>
   n.children
@@ -942,7 +943,45 @@ function mbFolderMenu(n, el) {
   menu(list.length ? list : [['Empty folder', null]], { clientX: Math.round(r.left), clientY: Math.round(r.bottom + 6) });
 }
 
-// Right-click: the same edits the Bookmarks panel offers, without leaving the page.
+// Bar-level customization menu: available by right-clicking anywhere on the bar, via the right-edge button, or
+// from the "Bookmark bar" submenu on any bookmark item.
+function mbBarMenu() {
+  const mode = (S && S.settings.marksBar) || 'always';
+  const style = (S && S.settings.marksBarStyle) || 'both';
+  const align = (S && S.settings.marksBarAlign) || 'left';
+  const t = active();
+  const canAdd = !!(t && t.url && /^https?:/.test(t.url));
+  const mark = (on, label) => (on ? '✓ ' : '   ') + label;
+  const set = (patch) => api.send('settings:set', patch);
+  const items = [];
+  if (canAdd) {
+    items.push(['Bookmark this page', () => api.invoke('marks:edit', { do: 'add', to: [], title: t.title || hostOf(t.url) || t.url, url: t.url })]);
+  }
+  items.push(
+    ['New folder', () => api.invoke('marks:edit', { do: 'folder', to: [], title: 'New folder' })],
+    '-',
+    ['Style', [
+      [mark(style === 'both', 'Icons & labels'), () => set({ marksBarStyle: 'both' })],
+      [mark(style === 'compact', 'Compact labels'), () => set({ marksBarStyle: 'compact' })],
+      [mark(style === 'icons', 'Icons only'), () => set({ marksBarStyle: 'icons' })],
+    ]],
+    ['Alignment', [
+      [mark(align === 'left', 'Left'), () => set({ marksBarAlign: 'left' })],
+      [mark(align === 'center', 'Center'), () => set({ marksBarAlign: 'center' })],
+    ]],
+    ['Show bar', [
+      [mark(mode === 'always', 'Always visible'), () => set({ marksBar: 'always' })],
+      [mark(mode === 'home', 'Only on Home'), () => set({ marksBar: 'home' })],
+      ['Hide bookmark bar', () => set({ marksBar: 'hidden' })],
+    ]],
+    '-',
+    ['Manage bookmarks', () => openSheet('marks')],
+  );
+  return items;
+}
+
+// Right-click on a bookmark or folder: item edits plus a submenu for the bar itself so you are never stuck
+// when the bar is full.
 function mbMenu(n, path, el) {
   const rename = async () => {
     const t = await editText($('.name', el), n.title || '');
@@ -954,6 +993,8 @@ function mbMenu(n, path, el) {
       ['New folder inside', () => api.invoke('marks:edit', { do: 'folder', to: path, title: 'New folder' })],
       '-',
       [n.children.length ? `Delete folder and its ${n.children.length} items` : 'Delete folder', () => api.invoke('marks:edit', { do: 'remove', path })],
+      '-',
+      ['Bookmark bar', mbBarMenu()],
     ];
   }
   return [
@@ -967,6 +1008,8 @@ function mbMenu(n, path, el) {
     }],
     '-',
     ['Remove bookmark', () => api.invoke('marks:edit', { do: 'remove', path })],
+    '-',
+    ['Bookmark bar', mbBarMenu()],
   ];
 }
 
@@ -975,7 +1018,7 @@ function mbNode(n, path) {
   const label = n.title || host || n.url || (n.children ? 'Folder' : '');
   const el = h(
     'button',
-    { class: 'mb', title: n.children ? label + ' folder' : n.url || label },
+    { class: 'mb' + (n.children ? ' folder' : ''), title: n.children ? label + ' folder' : n.url || label },
     n.children ? ico('tabicon') : fav(mbIcons[host] || '', label),
     h('span', { class: 'name' }, label),
     n.children ? ico('chev') : null,
@@ -985,14 +1028,89 @@ function mbNode(n, path) {
   return el;
 }
 
+const mbItemsEl = h('div', { class: 'mb-items' });
+const mbMoreEl = h('button', { class: 'mb-more', hidden: '', title: 'More bookmarks' }, '»');
+const mbCfgEl = h('button', { class: 'mb-cfg', title: 'Customize bookmark bar' }, '⋯');
+mbMoreEl.onclick = () => {
+  if (!mbOverflow.length) return;
+  const r = mbMoreEl.getBoundingClientRect();
+  menu(mbOverflow.map(mbItem), { clientX: Math.round(r.right), clientY: Math.round(r.bottom + 6) });
+};
+mbCfgEl.onclick = () => {
+  const r = mbCfgEl.getBoundingClientRect();
+  menu(mbBarMenu(), { clientX: Math.round(r.right), clientY: Math.round(r.bottom + 6) });
+};
+marksBarEl.replaceChildren(mbItemsEl, mbMoreEl, mbCfgEl);
+marksBarEl.addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.mb')) return;
+  e.preventDefault();
+  menu(mbBarMenu(), e);
+});
+
+function fitMarksBar() {
+  if (marksBarEl.hidden) return;
+  const els = [...mbItemsEl.children].filter((el) => el.classList.contains('mb') && !el.classList.contains('empty'));
+  if (!els.length) {
+    mbOverflow = [];
+    mbMoreEl.hidden = true;
+    return;
+  }
+  for (const el of els) el.hidden = false;
+  mbMoreEl.hidden = true;
+  const avail = mbItemsEl.clientWidth;
+  if (!avail) return;
+  // First pass: check if everything fits without the overflow button.
+  const needsMore = els.some((el) => el.offsetLeft + el.offsetWidth > avail + 1);
+  if (!needsMore) {
+    mbOverflow = [];
+    return;
+  }
+  // Reserve space for the overflow button and hide any item that would clip.
+  mbMoreEl.hidden = false;
+  const limit = mbItemsEl.clientWidth;
+  mbOverflow = [];
+  for (const el of els) {
+    if (el.offsetLeft + el.offsetWidth > limit + 1) {
+      el.hidden = true;
+      if (el._mbNode) mbOverflow.push(el._mbNode);
+    }
+  }
+  mbMoreEl.textContent = mbOverflow.length > 1 ? `» ${mbOverflow.length}` : '»';
+  mbMoreEl.hidden = !mbOverflow.length;
+}
+
+new ResizeObserver(() => fitMarksBar()).observe(marksBarEl);
+
+function marksBarVisible() {
+  if (!S) return false;
+  const mode = S.settings.marksBar || 'always';
+  if (mode === 'hidden') return false;
+  if (mode === 'home') return !active() || blankActive();
+  return true;
+}
+
 function drawMarksBar() {
-  const on = !!S && S.settings.marksBar !== 'hidden';
+  const on = marksBarVisible();
   document.documentElement.classList.toggle('marksbar', on);
   marksBarEl.hidden = !on;
   if (!on) return;
+  marksBarEl.dataset.mbStyle = S.settings.marksBarStyle || 'both';
+  marksBarEl.dataset.mbAlign = S.settings.marksBarAlign || 'left';
   const top = mbTree.map((n, i) => ({ n, i })).filter(({ n }) => n.children || !/placeholder\.url/.test(n.url || ''));
-  if (!top.length) return marksBarEl.replaceChildren(h('span', { class: 'mb empty' }, 'Bookmarks you save appear here'));
-  marksBarEl.replaceChildren(...top.map(({ n, i }) => mbNode(n, [i])));
+  if (!top.length) {
+    mbItemsEl.replaceChildren(h('span', { class: 'mb empty' }, 'Bookmarks you save appear here'));
+    mbOverflow = [];
+    mbMoreEl.hidden = true;
+    return;
+  }
+  mbItemsEl.replaceChildren(
+    ...top.map(({ n, i }) => {
+      const el = mbNode(n, [i]);
+      el._mbNode = n;
+      return el;
+    }),
+  );
+  fitMarksBar();
 }
 
 async function paintMarksBar() {
@@ -1008,21 +1126,23 @@ async function paintMarksBar() {
 
 // Called on every state push: cheap while nothing changed, a fetch only when a bookmark moved.
 function applyMarksBar() {
-  const on = !!S && S.settings.marksBar !== 'hidden';
+  const on = marksBarVisible();
+  const wasOn = !marksBarEl.hidden;
   document.documentElement.classList.toggle('marksbar', on);
   marksBarEl.hidden = !on;
-  if (on && (!mbReady || mbRev !== S.marksRev)) {
+  if (!on) return;
+  const style = S.settings.marksBarStyle || 'both';
+  const align = S.settings.marksBarAlign || 'left';
+  const styleChanged = marksBarEl.dataset.mbStyle !== style || marksBarEl.dataset.mbAlign !== align;
+  marksBarEl.dataset.mbStyle = style;
+  marksBarEl.dataset.mbAlign = align;
+  if (!mbReady || mbRev !== S.marksRev) {
     mbRev = S.marksRev;
     paintMarksBar();
+  } else if (!wasOn || styleChanged) {
+    fitMarksBar();
   }
 }
-
-// The wheel over the row scrolls it sideways when it is fuller than the window.
-marksBarEl.addEventListener('wheel', (e) => {
-  if (!e.deltaY || marksBarEl.scrollWidth <= marksBarEl.clientWidth) return;
-  marksBarEl.scrollLeft += e.deltaY;
-  e.preventDefault();
-}, { passive: false });
 
 function renderTabs(anim) {
   // Essentials (pinned) are small tiles of their own before the tabs; the strip's room is shared by the rest.
@@ -2838,16 +2958,35 @@ async function buildMarks(startFolder, keep) {
     ['New folder', newFolder],
     ['Undo last change', () => edit({ do: 'undo' })],
   ]);
-  // The bookmark bar's setting, right where the bookmarks live: under the tabs in every workspace, or hidden.
-  const barNow = S.settings.marksBar === 'hidden' ? 'hidden' : 'always';
-  const barSeg = h('div', { class: 'seg', 'aria-label': 'Bookmark bar' });
-  for (const [v, label] of [['always', 'Always visible'], ['hidden', 'Hidden']]) {
-    barSeg.append(h('button', { class: 'opt' + (barNow === v ? ' sel' : ''), onclick: (e) => {
-      [...barSeg.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
-      api.send('settings:set', { marksBar: v });
-    } }, label));
-  }
-  const barRow = h('div', { class: 'mbrow', title: 'The bookmark bar sits under the tabs, in every workspace' }, h('span', null, 'Bookmark bar'), barSeg);
+  // The bookmark bar's settings, right where the bookmarks live: visibility, style, and alignment.
+  const mkSeg = (aria, cur, opts, key) => {
+    const seg = h('div', { class: 'seg', 'aria-label': aria });
+    for (const [v, label] of opts) {
+      seg.append(h('button', { class: 'opt' + (cur === v ? ' sel' : ''), onclick: (e) => {
+        [...seg.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
+        api.send('settings:set', { [key]: v });
+      } }, label));
+    }
+    return seg;
+  };
+  const barRow = h(
+    'div',
+    { class: 'mbrow', title: 'The bookmark bar sits under the tabs, in every workspace' },
+    h('span', null, 'Bookmark bar'),
+    mkSeg('Bookmark bar', S.settings.marksBar || 'always', [['always', 'Always'], ['home', 'Home only'], ['hidden', 'Hidden']], 'marksBar'),
+    h(
+      'div',
+      { class: 'mbrow-sub' },
+      h('span', null, 'Style'),
+      mkSeg('Bookmark bar style', S.settings.marksBarStyle || 'both', [['both', 'Labels'], ['compact', 'Compact'], ['icons', 'Icons only']], 'marksBarStyle'),
+    ),
+    h(
+      'div',
+      { class: 'mbrow-sub' },
+      h('span', null, 'Alignment'),
+      mkSeg('Bookmark bar alignment', S.settings.marksBarAlign || 'left', [['left', 'Left'], ['center', 'Center']], 'marksBarAlign'),
+    ),
+  );
   root.replaceChildren(
     h('header', null, h('h1', null, 'Bookmarks'), h('p', null, `${all.length} saved. Right-click to edit, drag to move.`), h('button', { class: 'opt quiet', title: 'Finds bookmarks saved twice and pages that no longer load', onclick: () => tidyMarks(root, again) }, 'Tidy up'), h('button', { class: 'opt quiet', title: 'Deleted bookmarks wait here for 30 days', onclick: () => ((histView = 'trash'), openSheet('history')) }, 'Trash')),
     barRow,
