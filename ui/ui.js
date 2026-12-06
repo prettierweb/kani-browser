@@ -5840,7 +5840,9 @@ function buildLook() {
       if (i < 0) rolls.push(p);
       else if (cur && cur.id === p.id) rolls[i] = p;
     }
-    const sig = JSON.stringify([cur && cur.id, pair, rolls.map((p) => p.id), kept.map((p) => p.id)]);
+    // The colours are in it too: a look changed by hand keeps its id, and its strip has to follow the change.
+    const tint = (p) => [p.id, p.a, p.b, p.c, p.d, p.e];
+    const sig = JSON.stringify([cur && cur.id, pair, rolls.map(tint), kept.map(tint)]);
     if (sig === mineSig) return;
     if (mineSig) hue.value = S.settings.hue;
     mineSig = sig;
