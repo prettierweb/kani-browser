@@ -262,12 +262,23 @@ async function build(file) {
   engine.onInjectCosmeticFilters = (e, url, msg) => {
     if (process.argv.includes('--nocosmetic')) return;
     if (!/^https?:/.test(url) || skip(e.sender) || paused(e.sender) || light(e.sender)) return; // light: this site keeps its own boxes, only requests are stopped
+    // A scriptlet that loses its page to a navigation rejects; catching it here keeps that from becoming an
+    // unhandled rejection in the main process (it showed when a restored tab was reloaded for a new content script).
+    const wc = e.sender;
+    const sender = {
+      insertCSS: (...a) => wc.insertCSS(...a),
+      executeJavaScript: (...a) => {
+        const p = wc.executeJavaScript(...a);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        return p;
+      },
+    };
+    const patched = { frameId: e.frameId, processId: e.processId, sender };
     // Hiding ad boxes with CSS is safe everywhere. Scripts that change how a page's own code runs are not:
     // sites' bot checks notice them (X refused every sign-in). So scripts only go into the few sites whose
     // ads cannot be stopped any other way.
-    if (SCRIPTED.test(site(url))) return cosmetic(e, url, msg);
-    const wc = e.sender;
-    return cosmetic({ frameId: e.frameId, processId: e.processId, sender: { insertCSS: (...a) => wc.insertCSS(...a), executeJavaScript: () => Promise.resolve() } }, url, msg);
+    if (SCRIPTED.test(site(url))) return cosmetic(patched, url, msg);
+    return cosmetic({ ...patched, sender: { ...sender, executeJavaScript: () => Promise.resolve() } }, url, msg);
   };
   let changedTimer = null;
   const bump = () => {
@@ -390,10 +401,18 @@ function stats(id) {
   return { state, error, total, n: p ? p.n : 0, top };
 }
 
-// A second session (a private window) gets the request blocking only: the library's page-side part can be
-// switched on for one session.
+// A second session (a container, a private window) gets both halves. Request blocking alone left every
+// list that hides or rewrites a page's own ads dead outside the main session: without the library's preload a
+// page never asks for its cosmetic filters or scriptlets, so a YouTube tab in a container played the ads that
+// the same list strips in Main (observed 12-06). The IPC handlers are registered once and route by the sender.
+const alsoOn = new WeakSet();
 const also = (ses) => {
+  if (alsoOn.has(ses)) return;
+  alsoOn.add(ses);
   ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, onBefore);
   ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, onHeaders);
+  try {
+    ses.registerPreloadScript({ type: 'frame', filePath: require.resolve('@ghostery/adblocker-electron-preload') });
+  } catch {}
 };
 module.exports = { init, also, refresh, httpsOnly, reset, gone, count, stats, first, again, settle, site, topOf, ownSite, HOLD_MS, HIDE };

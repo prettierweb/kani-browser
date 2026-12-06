@@ -9,6 +9,23 @@ if (process.type === 'service-worker' || location.protocol === 'chrome-extension
     contextBridge.executeInMainWorld({
       func: () => {
         if (typeof chrome === 'undefined') return;
+        // electron-chrome-extensions freezes `chrome` once it has completed it. Some extensions add their own API to
+        // it (SponsorBlock assigns `chrome.contentScripts` before anything else) and throw on a non-extensible object,
+        // which kills its whole background worker. The global is writable, so hand them a copy that can take new
+        // members; every native member is carried over.
+        if (!Object.isExtensible(chrome)) {
+          const copy = { ...chrome };
+          for (const k of Object.getOwnPropertyNames(chrome)) {
+            if (!(k in copy)) {
+              try {
+                copy[k] = chrome[k];
+              } catch {}
+            }
+          }
+          try {
+            Object.defineProperty(globalThis, 'chrome', { value: copy, configurable: true, writable: true, enumerable: true });
+          } catch {}
+        }
         const native = globalThis.browser || {};
         // Chromium's own permission check stays: the library's compares text and says no to
         // "account.proton.me" even though the extension is allowed on every https site.
