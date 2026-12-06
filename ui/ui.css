@@ -2422,6 +2422,7 @@ html.compact.strip-up #strip { transform: none; opacity: 1; pointer-events: auto
 .mb[hidden] { display: none; }
 .mb:hover { background: var(--a2); color: var(--b); }
 .mb:active { transform: scale(.97); }
+.mb.mb-over { box-shadow: inset 2px 0 0 var(--c); }
 .mb.folder { background: color-mix(in oklch, var(--b) 5%, transparent); }
 .mb.folder:hover { background: var(--a2); }
 .mb .fav { width: 14px; height: 14px; flex: none; border-radius: 3px; }

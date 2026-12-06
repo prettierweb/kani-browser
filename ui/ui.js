@@ -921,6 +921,53 @@ let mbReady = false;
 let mbTree = [];
 let mbIcons = {};
 let mbOverflow = [];
+let mbSig = '';
+let mbDragFrom = -1;
+
+const mbCustomItems = () => (S && Array.isArray(S.settings.marksBarItems) ? S.settings.marksBarItems : []);
+const mbSameEntry = (a, b) => a && b && a.type === b.type && (a.type === 'folder' ? a.title === b.title : a.url === b.url);
+const mbIsPinned = (entry) => mbCustomItems().some((x) => mbSameEntry(x, entry));
+function mbTogglePin(entry) {
+  const cur = mbCustomItems();
+  const ix = cur.findIndex((x) => mbSameEntry(x, entry));
+  const next = ix >= 0 ? cur.filter((_, i) => i !== ix) : [...cur, entry];
+  const patch = { marksBarItems: next };
+  if (ix < 0 && S && S.settings.marksBarSource !== 'custom') patch.marksBarSource = 'custom';
+  api.send('settings:set', patch);
+}
+function mbRemoveCustom(idx) {
+  const next = mbCustomItems().filter((_, i) => i !== idx);
+  api.send('settings:set', { marksBarItems: next });
+}
+function mbRenameCustom(idx, title) {
+  const next = mbCustomItems().map((x, i) => (i === idx ? { ...x, title } : x));
+  api.send('settings:set', { marksBarItems: next });
+}
+function mbMoveCustom(from, to) {
+  if (from === to || from < 0 || to < 0) return;
+  const next = [...mbCustomItems()];
+  if (from >= next.length || to >= next.length) return;
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  api.send('settings:set', { marksBarItems: next });
+}
+function mbFindFolder(title, list = mbTree) {
+  for (const n of list) {
+    if (!n.children) continue;
+    if (n.title === title) return n;
+    const hit = mbFindFolder(title, n.children);
+    if (hit) return hit;
+  }
+  return null;
+}
+function mbAllFolders(list = mbTree, out = []) {
+  for (const n of list) {
+    if (!n.children) continue;
+    out.push(n);
+    mbAllFolders(n.children, out);
+  }
+  return out;
+}
 
 const mbItem = (n) =>
   n.children
@@ -949,17 +996,34 @@ function mbBarMenu() {
   const mode = (S && S.settings.marksBar) || 'always';
   const style = (S && S.settings.marksBarStyle) || 'both';
   const align = (S && S.settings.marksBarAlign) || 'left';
+  const src = (S && S.settings.marksBarSource) || 'custom';
   const t = active();
   const canAdd = !!(t && t.url && /^https?:/.test(t.url));
   const mark = (on, label) => (on ? '✓ ' : '   ') + label;
   const set = (patch) => api.send('settings:set', patch);
+  const folders = mbAllFolders();
   const items = [];
   if (canAdd) {
-    items.push(['Bookmark this page', () => api.invoke('marks:edit', { do: 'add', to: [], title: t.title || hostOf(t.url) || t.url, url: t.url })]);
+    const entry = { type: 'url', title: t.title || hostOf(t.url) || t.url, url: t.url };
+    items.push([mbIsPinned(entry) ? 'Remove current page from bar' : 'Pin current page to bar', () => mbTogglePin(entry)]);
+  }
+  if (folders.length) {
+    items.push([
+      'Pin folder',
+      folders.map((f) => {
+        const entry = { type: 'folder', title: f.title || 'Folder' };
+        return [mark(mbIsPinned(entry), f.title || 'Folder'), () => mbTogglePin(entry)];
+      }),
+    ]);
   }
   items.push(
-    ['New folder', () => api.invoke('marks:edit', { do: 'folder', to: [], title: 'New folder' })],
     '-',
+    ['Bar items', [
+      [mark(src === 'custom', 'Custom (my bar)'), () => set({ marksBarSource: 'custom' })],
+      [mark(src === 'folders', 'Folders only'), () => set({ marksBarSource: 'folders' })],
+      [mark(src === 'all', 'All top-level'), () => set({ marksBarSource: 'all' })],
+      ...(src === 'custom' && mbCustomItems().length ? ['-', ['Clear bar', () => set({ marksBarItems: [] })]] : []),
+    ]],
     ['Style', [
       [mark(style === 'both', 'Icons & labels'), () => set({ marksBarStyle: 'both' })],
       [mark(style === 'compact', 'Compact labels'), () => set({ marksBarStyle: 'compact' })],
@@ -980,9 +1044,29 @@ function mbBarMenu() {
   return items;
 }
 
-// Right-click on a bookmark or folder: item edits plus a submenu for the bar itself so you are never stuck
-// when the bar is full.
-function mbMenu(n, path, el) {
+// Right-click on a bookmark or folder on the bar.
+function mbMenu(n, path, el, customIdx) {
+  if (customIdx >= 0) {
+    if (n.children) {
+      return [
+        ['Remove from bar', () => mbRemoveCustom(customIdx)],
+        '-',
+        ['Bookmark bar', mbBarMenu()],
+      ];
+    }
+    return [
+      ['Open in a new tab', () => openBg(n.url)],
+      ['Copy address', () => api.invoke('marks:edit', { do: 'copy', url: n.url })],
+      '-',
+      ['Rename on bar', async () => {
+        const t = await editText($('.name', el), n.title || '');
+        if (t) mbRenameCustom(customIdx, t);
+      }],
+      ['Remove from bar', () => mbRemoveCustom(customIdx)],
+      '-',
+      ['Bookmark bar', mbBarMenu()],
+    ];
+  }
   const rename = async () => {
     const t = await editText($('.name', el), n.title || '');
     if (t) api.invoke('marks:edit', { do: 'rename', path, title: t });
@@ -1007,13 +1091,13 @@ function mbMenu(n, path, el) {
       if (u) api.invoke('marks:edit', { do: 'rename', path, url: u });
     }],
     '-',
-    ['Remove bookmark', () => api.invoke('marks:edit', { do: 'remove', path })],
+    ['Delete bookmark', () => api.invoke('marks:edit', { do: 'remove', path })],
     '-',
     ['Bookmark bar', mbBarMenu()],
   ];
 }
 
-function mbNode(n, path) {
+function mbNode(n, path, customIdx = -1) {
   const host = n.children ? '' : hostOf(n.url);
   const label = n.title || host || n.url || (n.children ? 'Folder' : '');
   const el = h(
@@ -1033,7 +1117,32 @@ function mbNode(n, path) {
       openBg(n.url);
     });
   }
-  onMenu(el, () => mbMenu(n, path, el));
+  if (customIdx >= 0) {
+    el.draggable = true;
+    el.addEventListener('dragstart', (e) => {
+      mbDragFrom = customIdx;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(customIdx));
+    });
+    el.addEventListener('dragover', (e) => {
+      if (mbDragFrom < 0 || mbDragFrom === customIdx) return;
+      e.preventDefault();
+      el.classList.add('mb-over');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('mb-over'));
+    el.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.classList.remove('mb-over');
+      const from = mbDragFrom;
+      mbDragFrom = -1;
+      mbMoveCustom(from, customIdx);
+    });
+    el.addEventListener('dragend', () => {
+      mbDragFrom = -1;
+      el.classList.remove('mb-over');
+    });
+  }
+  onMenu(el, () => mbMenu(n, path, el, customIdx));
   return el;
 }
 
@@ -1068,13 +1177,11 @@ function fitMarksBar() {
   mbMoreEl.hidden = true;
   const avail = mbItemsEl.clientWidth;
   if (!avail) return;
-  // First pass: check if everything fits without the overflow button.
   const needsMore = els.some((el) => el.offsetLeft + el.offsetWidth > avail + 1);
   if (!needsMore) {
     mbOverflow = [];
     return;
   }
-  // Reserve space for the overflow button and hide any item that would clip.
   mbMoreEl.hidden = false;
   const limit = mbItemsEl.clientWidth;
   mbOverflow = [];
@@ -1105,16 +1212,40 @@ function drawMarksBar() {
   if (!on) return;
   marksBarEl.dataset.mbStyle = S.settings.marksBarStyle || 'both';
   marksBarEl.dataset.mbAlign = S.settings.marksBarAlign || 'left';
-  const top = mbTree.map((n, i) => ({ n, i })).filter(({ n }) => n.children || !/placeholder\.url/.test(n.url || ''));
+  const src = S.settings.marksBarSource || 'custom';
+  if (src === 'custom') {
+    const custom = mbCustomItems();
+    if (!custom.length) {
+      mbItemsEl.replaceChildren(h('span', { class: 'mb empty' }, 'Empty bar: right-click or use Bookmarks to pin items here'));
+      mbOverflow = [];
+      mbMoreEl.hidden = true;
+      return;
+    }
+    mbItemsEl.replaceChildren(
+      ...custom.map((entry, idx) => {
+        const node = entry.type === 'folder'
+          ? (mbFindFolder(entry.title) || { title: entry.title, children: [] })
+          : { title: entry.title, url: entry.url };
+        const el = mbNode(node, [], idx);
+        el._mbNode = node;
+        return el;
+      }),
+    );
+    fitMarksBar();
+    return;
+  }
+  const top = mbTree
+    .map((n, i) => ({ n, i }))
+    .filter(({ n }) => (src === 'folders' ? !!n.children : n.children || !/placeholder\.url/.test(n.url || '')));
   if (!top.length) {
-    mbItemsEl.replaceChildren(h('span', { class: 'mb empty' }, 'Bookmarks you save appear here'));
+    mbItemsEl.replaceChildren(h('span', { class: 'mb empty' }, src === 'folders' ? 'No bookmark folders yet' : 'Bookmarks you save appear here'));
     mbOverflow = [];
     mbMoreEl.hidden = true;
     return;
   }
   mbItemsEl.replaceChildren(
     ...top.map(({ n, i }) => {
-      const el = mbNode(n, [i]);
+      const el = mbNode(n, [i], -1);
       el._mbNode = n;
       return el;
     }),
@@ -1125,7 +1256,6 @@ function drawMarksBar() {
 async function paintMarksBar() {
   const seq = ++mbSeq;
   const r = await api.invoke('marks:get').catch(() => null);
-  // A newer change arrived while this one was in flight: its answer is the one to draw.
   if (!r || seq !== mbSeq) return;
   mbTree = r.tree || [];
   mbIcons = r.icons || {};
@@ -1142,12 +1272,17 @@ function applyMarksBar() {
   if (!on) return;
   const style = S.settings.marksBarStyle || 'both';
   const align = S.settings.marksBarAlign || 'left';
+  const sig = JSON.stringify([S.settings.marksBarSource || 'custom', mbCustomItems()]);
   const styleChanged = marksBarEl.dataset.mbStyle !== style || marksBarEl.dataset.mbAlign !== align;
+  const itemsChanged = sig !== mbSig;
+  mbSig = sig;
   marksBarEl.dataset.mbStyle = style;
   marksBarEl.dataset.mbAlign = align;
   if (!mbReady || mbRev !== S.marksRev) {
     mbRev = S.marksRev;
     paintMarksBar();
+  } else if (itemsChanged) {
+    drawMarksBar();
   } else if (!wasOn || styleChanged) {
     fitMarksBar();
   }
@@ -2872,6 +3007,7 @@ async function buildMarks(startFolder, keep) {
           if (u) edit({ do: 'rename', path, url: u });
         }],
         ['Move to', places(home).map(([label, f]) => [label, () => edit({ do: 'move', path, to: f.at })])],
+        [mbIsPinned({ type: 'url', url: m.url }) ? 'Remove from bookmark bar' : 'Pin to bookmark bar', () => mbTogglePin({ type: 'url', title: m.title || hostOf(m.url) || m.url, url: m.url })],
         '-',
         ['Remove bookmark', () => edit({ do: 'remove', path })],
       ];
@@ -2909,6 +3045,7 @@ async function buildMarks(startFolder, keep) {
         ['Move earlier', prev >= 0 && (() => edit({ do: 'move', path: f.at, to: up, at: prev }))],
         ['Move later', next >= 0 && (() => edit({ do: 'move', path: f.at, to: up, at: next + 1 }))],
         '-',
+        [mbIsPinned({ type: 'folder', title: f.title }) ? 'Remove from bookmark bar' : 'Pin to bookmark bar', () => mbTogglePin({ type: 'folder', title: f.title })],
         ['New folder', newFolder],
         [f.total ? `Delete folder and its ${f.total} bookmarks` : 'Delete folder', () => edit({ do: 'remove', path: f.at })],
       ]);
@@ -2983,6 +3120,12 @@ async function buildMarks(startFolder, keep) {
     { class: 'mbrow', title: 'The bookmark bar sits under the tabs, in every workspace' },
     h('span', null, 'Bookmark bar'),
     mkSeg('Bookmark bar', S.settings.marksBar || 'always', [['always', 'Always'], ['home', 'Home only'], ['hidden', 'Hidden']], 'marksBar'),
+    h(
+      'div',
+      { class: 'mbrow-sub' },
+      h('span', null, 'Bar items'),
+      mkSeg('Bookmark bar items', S.settings.marksBarSource || 'custom', [['custom', 'Custom'], ['folders', 'Folders'], ['all', 'All']], 'marksBarSource'),
+    ),
     h(
       'div',
       { class: 'mbrow-sub' },
