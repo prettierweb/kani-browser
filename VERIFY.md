@@ -13,6 +13,12 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
 - Tabs load: `--do=tabload [--via=bar|link|bg|lazy|sleep] [--to=<url>]` prints TABLOAD lines; `"ok":true` by the
   last one (8 s) means the page arrived, is full size, has words, and no cover or home is left over it.
   `--via=lazy` needs `--lazy=1` and no `--open`.
+- Tray: `--do=trayback --open=file:///E:/vibecoding/kani-browser/tools/chatty-test.html --wait=17000` prints
+  TRAYBACK; `"ok":true` means the last window closed left no page running, came back with the tabs it had, still
+  saves, and its bar answers a click.
+- A page handing a link to an app: `--do=handoff --peekhold=1 --open=about:blank --wait=22000` prints HANDOFF;
+  `"ok":true` means a link's preview got no box and saved no file, the tab in front got a card (window still
+  usable), a tab behind got nothing. `--hold=1` with `--screen` keeps the card up for the picture.
 - Start-up: `--do=bench` prints BENCH marks in ms. A bare Electron window on this PC is ready-to-show at ~290 ms
   (the graphics process takes ~230 ms, nothing in Kani can shorten that); Kani is ~350 (12-03).
 - New profile does not hang: `--do=probe` on a `--profile` name never used before must print PROBE.
@@ -35,6 +41,11 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
   Reference: the garden (Sean's favourite).
 
 ## Breakages no test holds yet (trigger -> what to check)
+- a patch script that rewrites source (node -e, a heredoc) -> backslashes and `$&` do not survive it: `/\s+/` became
+  `/s+/` (the trouble log lost every "s" for weeks) and a `'$&$&'` became the text it matched. Use real edits, then
+  read the changed lines (12-05)
+- Kani's own bar or home stops answering -> net.log in the profile now has "ui error", "ui stopped answering" and
+  "ui page gone" lines; read them before guessing (12-05)
 - many tabs made at once (start-up) -> one state to the UI, not one per tab (main.js holdPush), or home flashes
   and the first picture is 56 ms late (12-03)
 - a second webRequest.onBeforeRequest on one session -> it replaces the first without a word; what must see a

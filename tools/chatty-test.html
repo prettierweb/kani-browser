@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>chatty 0</title>
+<!-- A page that never sits still, like X in a background tab: its title changes several times a second.
+     Used by --do=trayback: a tab left behind a closed window must not keep running or be heard from again. -->
+<body style="font: 16px system-ui; padding: 40px">
+<h1>Chatty page</h1>
+<p id="n">0</p>
+<script>
+  let n = 0;
+  setInterval(() => {
+    n++;
+    document.title = 'chatty ' + n;
+    document.getElementById('n').textContent = n;
+  }, 150);
+</script>

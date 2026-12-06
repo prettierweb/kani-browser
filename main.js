@@ -280,15 +280,25 @@ const stateNow = () => {
   return { settings, ...(all[0] || {}), more: all.slice(1) };
 };
 const saveState = () => !quitting && saveSoon('state.json', stateNow);
-// Closing the last window writes the file at once: the app is about to go.
+// Closing the last window writes the file at once. Kani may live on in the tray after that (or with only app windows
+// open), so what was written is also what the next browser window opens with (ensureMain) and what later saves keep
+// while there is no window. It used to mark the app as quitting for good: brought back from the tray, Kani opened
+// the tabs it had started the day with and saved nothing more until it was really closed (12-05).
 function saveNow() {
-  if (SHOT) return;
   clearTimeout(timers['state.json']);
+  saved = stateNow();
+  if (SHOT) return;
   try {
-    fs.writeFileSync(file('state.json'), JSON.stringify(stateNow()));
+    fs.writeFileSync(file('state.json'), JSON.stringify(saved));
   } catch {}
-  quitting = true;
 }
+// Really quitting (the tray's Quit Kani, Windows shutting down): every window's tabs are written while the windows
+// are all still there, then nothing more is, or each window closing in turn would write the file without itself.
+app.on('before-quit', () => {
+  if (quitting) return;
+  if (wins.size) saveNow();
+  quitting = true;
+});
 const saveHistory = () =>
   saveSoon('history.json', () => ({
     icons,
@@ -302,6 +312,9 @@ function taskbarProgress() {
   for (const w of wins) if (w.win && !w.win.isDestroyed()) w.win.setProgressBar(total ? got / total : -1, { mode: going.some((d) => d.paused) ? 'paused' : 'normal' });
 }
 const saveDls = () => saveSoon('downloads.json', () => dls.filter((d) => d.state !== 'going'));
+// The link kept with a download. A picture a page made itself comes from a data: address that is the whole file
+// again: two of those made downloads.json 9 MB, read at every start and sent whole to the Downloads panel (12-05).
+const dlLink = (u) => (typeof u === 'string' && u.length > 2000 ? '' : u || '');
 
 // ---------- applications: the jobs you applied to, and the ones you started ----------
 // A row appears when you attach a file on a job site (the form is started), turns to Sent when the site shows its
@@ -926,6 +939,12 @@ function shelf(title) {
   return out.slice(0, 13).map((x) => ({ ...x, icon: icons[x.host] || '', shot: live[x.host] || readShot(x.host) }));
 }
 
+// Pages Kani loads by itself, that nobody opened: a link's preview, home's live cards, a site being pictured for
+// home. They may never ask for anything: no box, no app handed a link, no sign-in, no file saved. (Sean 12-05:
+// resting on a link opened its preview, the page in it asked to open an app, and the box that asked held the whole
+// window until it was answered.)
+const quiet = new WeakSet();
+
 // Sites on the home page that have never been opened in Kani get pictured in the background: a hidden,
 // muted, sandboxed page loads each one (two at a time), and the picture is kept like any other last look.
 const snapQueue = [];
@@ -955,6 +974,7 @@ async function snapOne(x) {
     webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, safeDialogs: true, plugins: true },
   });
   const wc = w.webContents;
+  quiet.add(wc);
   try {
     wc.setAudioMuted(true);
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1000,6 +1020,7 @@ function liveStart({ key, url, width } = {}) {
   const to = win; // the window whose card asked
   lives.set(key, l);
   const wc = w.webContents;
+  quiet.add(wc);
   wc.setAudioMuted(true);
   wc.setFrameRate(6); // enough to read as alive; every frame is a resize and a JPEG on the main process
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1533,6 +1554,7 @@ ipcMain.on('page:peek', (e, r) => {
   const destBox = boxOf(destWs);
   const view = new WebContentsView({ webPreferences: { session: destBox ? destBox.ses : session.defaultSession, ...(HIDDEN ? { offscreen: true } : {}), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, safeDialogs: true } });
   const wc = view.webContents;
+  quiet.add(wc);
   view.setBorderRadius(10);
   view.setBackgroundColor(safe(tn.a, '#1b1b1f'));
   wc.setAudioMuted(true);
@@ -1738,6 +1760,7 @@ function back(wc) {
 // A site's own password box (routers, NAS boxes, some dev servers).
 app.on('login', (event, wc, _details, authInfo, callback) => {
   event.preventDefault();
+  if (wc && quiet.has(wc)) return callback(); // a preview is not signed in to anything
   const owner = [...tabs.values()].find((t) => wc && t.view.webContents === wc);
   if (owner) enter(owner.w);
   askBox({ who: authInfo.realm || '', msg: 'Sign in to ' + authInfo.host, fields: [{ label: 'Username' }, { label: 'Password', secret: true }], yes: 'Sign in' })
@@ -2502,7 +2525,8 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   if (wc.session === session.defaultSession) pass.addTab(wc, win); // the extension lives in the shared session only
   // whatever the page does is about the window it is in (a tab can move to another one)
   // A sleeping tab's page is a blank one standing in for it: nothing that happens there is about the tab.
-  const on = (ev, fn) => wc.on(ev, (...a) => (t.asleep ? undefined : (enter(t.w), fn(...a))));
+  // (a page whose window has gone says nothing more: its last events arrive after the window is destroyed)
+  const on = (ev, fn) => wc.on(ev, (...a) => (t.asleep || !wins.has(t.w) ? undefined : (enter(t.w), fn(...a))));
   const sync = () => {
     t.url = wc.getURL();
     visit(t.url, '');
@@ -2707,7 +2731,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   on('console-message', (e, level, message, lineNumber, sourceId) => {
     const d = e && e.message !== undefined ? e : { level, message, lineNumber, sourceId };
     if (d.level !== 'error' && d.level !== 3) return;
-    troubleNote(`console ${String(d.message).slice(0, 300).replace(/s+/g, ' ')} on ${hostOf(wc.getURL())}`);
+    troubleNote(`console ${String(d.message).slice(0, 300).replace(/\s+/g, ' ')} on ${hostOf(wc.getURL())}`);
     // A page you are building (localhost): its last 10 errors are kept for the tab's red count, one click from the AI.
     if (!isLocalDev(wc.getURL())) return;
     t.errs = [...(t.errs || []).slice(-9), { text: String(d.message).slice(0, 600), line: +d.lineNumber || 0, src: String(d.sourceId || '').slice(0, 300) }];
@@ -4901,6 +4925,9 @@ function loadData() {
   settings = { ...DEFAULTS, ...(saved.settings || {}) };
   // Dev only: --level=0|1 opens the --open site with the blocking slider at that level.
   if (SHOT && arg('material')) settings.material = arg('material');
+  // A test run's new profile would open the AI wizard over the pages, and every check of a page then saw only its
+  // cover (--do=tabload said ok: false for that alone, 12-05).
+  if (SHOT) settings.aiFirstRun = true;
   // --tabpos=top|bottom|left|right and --compact=1 picture the strip where it can be put, and Compact mode
   if (SHOT && arg('tabpos')) settings.tabPos = arg('tabpos');
   if (SHOT && arg('compact')) settings.compactMode = true;
@@ -4912,7 +4939,7 @@ function loadData() {
   const h = readJson('history.json', {});
   icons = h.icons || {};
   history = new Map((h.visits || []).map((v) => [v.url, v]));
-  dls = readJson('downloads.json', []).filter((d) => d && d.path);
+  dls = readJson('downloads.json', []).filter((d) => d && d.path).map((d) => ({ ...d, url: dlLink(d.url), from: dlLink(d.from) }));
   jobs = readJson('applications.json', []).filter((j) => j && j.key);
   closed.splice(0, closed.length, ...readJson('closed.json', []).filter((x) => x && (x.url || x.tabs)).map((x) => (typeof x === 'string' ? { url: x, title: '', at: 0 } : x)));
   trash = readJson('trash.json', []).filter((x) => x && x.id && Date.now() - x.at < TRASH_DAYS * 864e5);
@@ -4973,10 +5000,20 @@ function createWindow(init = {}) {
     [...lives.keys()].forEach(liveStop);
     // Closing one of several windows closes its tabs (Ctrl+Shift+T brings them back). The last one keeps them
     // for next time.
-    w.discard = wins.size > 1 || !!w.private;
-    if (!w.discard) saveNow();
+    w.discard = !quitting && (wins.size > 1 || !!w.private);
+    if (!w.discard && !quitting) saveNow();
   });
   W.on('closed', () => dropWindow(w));
+  // What goes wrong in Kani's own page goes in the trouble log (net.log). A bar that stopped answering left nothing
+  // to go by (12-05): its errors, its page dying, and it hanging were written nowhere.
+  W.webContents.on('console-message', (e, level, message, line, src) => {
+    const d = e && e.message !== undefined ? e : { level, message, lineNumber: line, sourceId: src };
+    if ((d.level !== 'error' && d.level !== 3) || /ResizeObserver loop/.test(String(d.message))) return;
+    troubleNote(`ui error ${String(d.message).slice(0, 400).replace(/\s+/g, ' ')} at ${String(d.sourceId || '').split('/').pop()}:${+d.lineNumber || 0}`);
+  });
+  W.webContents.on('render-process-gone', (_e, d) => troubleNote('ui page gone: ' + ((d && d.reason) || '?')));
+  W.on('unresponsive', () => troubleNote('ui stopped answering'));
+  W.on('responsive', () => troubleNote('ui answering again'));
   for (const ev of ['moved', 'resized', 'maximize', 'unmaximize']) W.on(ev, saveState);
   W.on('focus', () => {
     enter(w);
@@ -5050,6 +5087,7 @@ function createWindow(init = {}) {
 
 function dropWindow(w) {
   enter(w);
+  if (peek && peek.w === w) peekHide();
   if (w.discard) {
     // A closed window is one entry, so Ctrl+Shift+T brings all of its tabs back together.
     const all = order.map((id) => tabs.get(id)).filter((t) => t && t.url && !t.app);
@@ -5058,14 +5096,18 @@ function dropWindow(w) {
       if (closed.length > 60) closed.shift();
       saveClosed();
     }
-    for (const id of order) {
-      const t = tabs.get(id);
-      if (!t) continue;
-      tabs.delete(id);
-      try {
-        t.view.webContents.close();
-      } catch {}
-    }
+  }
+  // Its pages go with it, the last window's too (those are in state.json for next time). Left alone they ran on
+  // behind no window once the tray kept Kani open: still heard, still holding their memory, and still counted as
+  // tabs of a window that was gone (12-05).
+  for (const id of order) {
+    const t = tabs.get(id);
+    if (!t) continue;
+    tabs.delete(id);
+    splitClose(t);
+    try {
+      t.view.webContents.close();
+    } catch {}
   }
   wins.delete(w);
   if (!wins.size) agentPipClose(); // the live view never keeps Kani open on its own
@@ -7031,6 +7073,36 @@ function shotRun() {
         app.exit(0);
       }, +arg('at') || 8000);
     }
+    // --do=trayback --open=<tools/chatty-test.html as file://>: the last window is closed (Kani stays in the tray) and
+    // opened again. The window that comes back must have the tabs it had at closing, none of the old pages may be
+    // left running behind it, later changes must still be saved, and its bar must answer a click. Prints TRAYBACK.
+    else if (act === 'trayback') {
+      const pages = () => require('electron').webContents.getAllWebContents().filter((x) => !x.isDestroyed()).map((x) => x.getURL().split('/').pop().slice(0, 40));
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const names = () => order.map((id) => tabs.get(id).url.split('/').pop());
+      setTimeout(async () => {
+        for (let i = 0; i < 40 && !order.length; i++) await pause(250); // the first window's own tab (--open)
+        createTab(arg('open') + '?second', { activate: false });
+        await pause(1200);
+        const before = { tabs: tabs.size, urls: names(), pages: pages() };
+        const old = here;
+        win.close();
+        await pause(1500);
+        const closed = { tabs: tabs.size, wins: wins.size, pages: pages() };
+        ensureMain();
+        await pause(4000);
+        const back = { tabs: tabs.size, stale: [...tabs.values()].filter((t) => t.w === old).length, urls: names(), pages: pages(), live: !!here && wins.has(here) && !win.isDestroyed() };
+        // the bar's own buttons, pressed as a click would: a new tab, then Bookmarks
+        const ui = await Promise.race([
+          win.webContents.executeJavaScript("(async () => { const n = S.tabs.length; document.querySelector('#plus').click(); await new Promise((r) => setTimeout(r, 900)); const more = S.tabs.length - n; document.querySelector('#b-marks').click(); await new Promise((r) => setTimeout(r, 1200)); return { newTab: more, sheet: !document.querySelector('#sheet').hidden || ui }; })()").catch((e) => 'error ' + e),
+          pause(6000).then(() => 'no answer in 6 s'),
+        ]);
+        // what the next window would open with is what was open at closing, and saving still goes on
+        const saves = !quitting && Array.isArray(saved.tabs) && saved.tabs.length === before.urls.length;
+        const ok = before.urls.length === 2 && closed.tabs === 0 && !closed.pages.some((p) => /chatty/.test(p)) && back.stale === 0 && back.urls.join() === before.urls.join() && back.live && ui && ui.newTab === 1 && !!ui.sheet && saves;
+        console.log('TRAYBACK', JSON.stringify({ ok, before, closed, back, ui, saves }));
+      }, 2500);
+    }
     // --do=tabload: Ctrl+T, then an address typed into the bar (--to, example.com if not given), as the UI sends them.
     // Prints NEWTAB lines: what the tab and its page are 0.3, 1.5, 4 and 8 s after Enter. "ok" must be true by the last.
     // --via=link opens it the way a page's target=_blank link does, --via=bg the way a middle click does.
@@ -7263,6 +7335,48 @@ function shotRun() {
     }
     // --do=perm: the page asks where you are; Kani's card must come up over it. Pictured, then Block (--via=allow: Allow;
     // left open with --screen so the picture of the screen has it)
+    // --do=handoff --peekhold=1: a page that hands a link to an app (as x.ai does to Grokbot) the moment it loads.
+    // In a link's preview it must get nothing: no box, the window still answering, the preview still up; a link to a
+    // file must not be saved by resting on it. In the tab in front it asks with a card on the page, and the window
+    // stays usable while the card is up. In a tab behind, nothing. Prints HANDOFF; "ok" must be true.
+    else if (act === 'handoff') {
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const srv = require('http').createServer((req, res) => {
+        if (req.url.startsWith('/file')) return res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="rest-on-me.zip"' }).end('PK');
+        res.writeHead(200, { 'content-type': 'text/html' }).end(req.url.startsWith('/app') ? '<title>hands off</title><h1>Hands a link to an app</h1><script>location.href = "kanitest://open/1"</script>' : '<title>plain</title><h1>Plain page</h1>');
+      });
+      srv.listen(0, '127.0.0.1', () => setTimeout(async () => {
+        const base = 'http://localhost:' + srv.address().port;
+        const asks = () => (lastAsk && !lastAsk.isDestroyed() ? 1 : 0);
+        const tab = () => tabs.get(activeId).view.webContents;
+        await tab().loadURL(base + '/plain').catch(() => {});
+        const rest = async (to) => {
+          ipcMain.emit('page:peek', { sender: tab() }, { url: base + to, x: 120, y: 120, w: 90, h: 18 });          await pause(2500);
+        };
+        await rest('/app');
+        const preview = { up: !!peek, asks: asks(), windowAnswers: win.isEnabled() };
+        const had = dls.length;
+        await rest('/file');
+        const file = { saved: dls.length - had };
+        peekHide();
+        await tab().loadURL(base + '/app').catch(() => {});
+        await pause(2500);
+        const front = { asks: asks(), windowAnswers: win.isEnabled(), card: asks() ? await lastAsk.webContents.executeJavaScript("document.body.classList.contains('card') && document.querySelector('.who').textContent") : '' };
+        if (asks()) {
+          fs.writeFileSync(SHOT.replace(/\.png$/, '-ask.png'), (await lastAsk.webContents.capturePage()).toPNG());
+          if (arg('hold')) return console.log('HANDOFF held', JSON.stringify({ preview, file, front })); // --hold=1 with --screen: the card stays up for the picture
+          await lastAsk.webContents.executeJavaScript("document.querySelector('.no').click()");
+          await pause(500);
+        }
+        const answered = { asks: asks() };
+        createTab(base + '/app?behind', { activate: false });
+        await pause(2500);
+        const behind = { asks: asks() };
+        const ok = preview.up && !preview.asks && preview.windowAnswers && file.saved === 0 && front.asks === 1 && front.windowAnswers && /^Open /.test(front.card || '') && !answered.asks && !behind.asks;
+        console.log('HANDOFF', JSON.stringify({ ok, preview, file, front, answered, behind }));
+        srv.close();
+      }, +arg('at') || 5000));
+    }
     else if (act === 'perm') {
       setTimeout(() => activeWc().executeJavaScript("navigator.geolocation.getCurrentPosition(() => (window.__geo = 'yes'), () => (window.__geo = 'no')); 1", true), 5000);
       setTimeout(async () => {
@@ -7382,7 +7496,7 @@ function shotRun() {
           }
           if (method === 'Network.loadingFinished' && urls[p.requestId]) {
             const b = await wc.debugger.sendCommand('Network.getResponseBody', { requestId: p.requestId }).catch(() => null);
-            if (b) console.log('body:', urls[p.requestId].slice(0, 60), b.body.slice(0, 500).replace(/s+/g, ' '));
+            if (b) console.log('body:', urls[p.requestId].slice(0, 60), b.body.slice(0, 500).replace(/\s+/g, ' '));
           }
         });
       } catch (err) { console.log('debugger failed', String(err)); }
@@ -7518,7 +7632,8 @@ app.on('second-instance', (_e, argv) => {
 function ensureMain() {
   const w = [...wins].find((x) => !x.win.isDestroyed());
   if (w) return enter(w);
-  enter(createWindow({ restore: true, first: true, tabs: saved.tabs, active: saved.active, trees: saved.trees, bounds: saved.bounds, max: saved.max, pipBox: saved.pipBox }));
+  // not "first": a link Kani was started with has been opened once already
+  enter(createWindow({ restore: true, first: false, tabs: saved.tabs, active: saved.active, trees: saved.trees, ws: saved.ws, bounds: saved.bounds, max: saved.max, pipBox: saved.pipBox }));
 }
 
 // App windows, like Chrome's installed apps: Kani.exe --app=<address> --app-name=<name> --app-icon=<.ico> opens
@@ -7840,6 +7955,8 @@ app.whenReady().then(async () => {
   let line = Promise.resolve(); // one card at a time: a second one would take the focus, and that answers the first with no
   // A page handing a link to an app on this PC (claude:// to finish the Claude app's sign-in, zoommtg://, slack://):
   // asked once per site and app, as Chrome does. Schemes Windows has been attacked through stay closed.
+  // Only a page you are looking at may ask, and it asks with a card on that page, never a box that holds the whole
+  // window: a tab behind the others gets a no for this once.
   function openApp_(wc, details, cb) {
     const ext = String((details && details.externalURL) || '');
     const scheme = (/^([a-z][a-z0-9+.-]*):/i.exec(ext) || [])[1] || '';
@@ -7850,13 +7967,18 @@ app.whenReady().then(async () => {
     const k = 'open:' + scheme.toLowerCase();
     const mine = perms[host] || {};
     if (mine[k] === true || mine[k] === false) return cb(mine[k]);
+    // (the handler below has already entered the asking tab's window; a page that is no tab, an app window's, asks
+    // with the box in the middle as before)
+    const asker = [...tabs].find(([, t]) => t.view.webContents === wc);
+    if (asker && !shownIds().includes(asker[0])) return cb(false);
     const key = host + '|' + k;
     if (!pending.has(key)) {
       sfx('ask');
       const fallback = scheme.charAt(0).toUpperCase() + scheme.slice(1).toLowerCase();
       // the app Windows has for this link, with its own name and icon
       const info = app.getApplicationInfoForProtocol(ext).catch(() => null);
-      pending.set(key, info
+      const shown = line
+        .then(() => info)
         .then(async (i) => {
           if (i && /OpenWith\.exe$/i.test(i.path || '')) i = null; // nothing set up for it: Windows' own "Pick an app"
           const name = (i && i.name && i.name.replace(/\.exe$/i, '')) || fallback;
@@ -7870,8 +7992,12 @@ app.whenReady().then(async () => {
               if (res.ok && buf.length < 400000) icon = 'data:' + (res.headers.get('content-type') || 'image/png').split(';')[0] + ';base64,' + buf.toString('base64');
             } catch {}
           }
-          return askBox({ title: true, icon, who: `Open ${name}?`, msg: `${host} wants to hand this link to ${name}.`, check: `Always allow on ${host}`, yes: 'Open ' + name });
-        })
+          if (wc.isDestroyed()) return null;
+          if (asker) enter(asker[1].w);
+          return askBox({ ...(asker ? { card: { wc } } : {}), title: true, icon, who: `Open ${name}?`, msg: `${host} wants to hand this link to ${name}.`, check: `Always allow on ${host}`, yes: 'Open ' + name });
+        });
+      line = shown.catch(() => {});
+      pending.set(key, shown
         .then((r) => {
           pending.delete(key);
           const ok = !!(r && r.ok);
@@ -7880,7 +8006,7 @@ app.whenReady().then(async () => {
             saveState();
           }
           return ok;
-        }));
+        }, () => (pending.delete(key), false)));
     }
     pending.get(key).then(cb);
   }
@@ -7888,6 +8014,7 @@ app.whenReady().then(async () => {
   ses.setPermissionRequestHandler((wc, permission, cb, details) => {
     // USB, HID, serial, Bluetooth, MIDI, idle time, speakers, screens: no site, no extension, never asked
     if (harden.LOCKED.has(permission)) return cb(false);
+    if (wc && quiet.has(wc)) return cb(false);
     const asker = [...tabs.values()].find((t) => t.view.webContents === wc);
     if (asker) enter(asker.w);
     if (permission === 'openExternal') return openApp_(wc, details, cb);
@@ -7963,6 +8090,7 @@ app.whenReady().then(async () => {
 
   // Downloads go straight to your Downloads folder, never over a file that is already there.
   ses.on('will-download', (_e, item, wc) => {
+    if (wc && quiet.has(wc)) return item.cancel(); // resting on a link to a file must not save it
     const owner = [...tabs.values()].find((t) => wc && t.view.webContents === wc);
     if (owner) enter(owner.w);
     const dir = app.getPath('downloads');
@@ -7974,7 +8102,7 @@ app.whenReady().then(async () => {
     let full = path.join(dir, name);
     if (saveTo) { full = saveTo; name = path.basename(saveTo); saveTo = null; } // named in Atrium's save window
     item.setSavePath(full);
-    const d = { id: Date.now() * 10 + (dls.length % 10), name, path: full, state: 'going', got: 0, total: item.getTotalBytes(), t: Date.now(), url: item.getURL(), from: owner ? owner.url : '', rate: 0 };
+    const d = { id: Date.now() * 10 + (dls.length % 10), name, path: full, state: 'going', got: 0, total: item.getTotalBytes(), t: Date.now(), url: dlLink(item.getURL()), from: owner ? owner.url : '', rate: 0 };
     dls.unshift(d);
     if (dls.length > 60) dls.length = 60;
     dlLive.set(d.id, item);

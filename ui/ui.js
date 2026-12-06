@@ -347,7 +347,7 @@ function stripOf(p) {
 }
 // A swatch's name is set in its own ink when that reads (4.5:1); otherwise in near-black or near-white.
 function nameInk(p) {
-  const rgb = (h) => { const v = String(h).replace('#', ''); const x = v.length === 3 ? v.replace(/./g, 'function coverOff(why) {function coverOff(why) {') : v.slice(0, 6); return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255); };
+  const rgb = (h) => { const v = String(h).replace('#', ''); const x = v.length === 3 ? v.replace(/./g, '$&$&') : v.slice(0, 6); return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255); };
   const lum = (h) => { const [r, g, b] = rgb(h).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (x, y) => { const [a, b] = [lum(x), lum(y)].sort((m, n) => n - m); return (a + 0.05) / (b + 0.05); };
   try {
