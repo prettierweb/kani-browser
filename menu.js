@@ -132,19 +132,27 @@ function make(parent) {
   ipcMain.removeAllListeners('menu:hover');
   ipcMain.removeAllListeners('menu:close');
   // The page says how big the menu came out; it is placed at the pointer, kept on the screen, then shown.
+  // Once visible, expanding/collapsing an inline submenu locks the top-left anchor so the clicked row never jumps away.
   ipcMain.on('menu:size', (e, w, h) => {
     if (!cur || !page() || e.sender !== page()) return;
     if (overlay) {
       const pb = mvParent.getContentBounds();
       const width = Math.max(120, Math.min(Math.ceil(w), Math.min(420, pb.width - 8)));
-      const height = Math.max(30, Math.min(Math.ceil(h), pb.height - 8));
-      let x, y;
-      if (cur.center) {
-        x = (pb.width - width) / 2;
-        y = (pb.height - height) / 2;
+      let x, y, height;
+      if (cur.anchor) {
+        x = Math.max(4, Math.min(cur.anchor.x, pb.width - width - 4));
+        y = cur.anchor.y;
+        height = Math.max(30, Math.min(Math.ceil(h), Math.max(60, pb.height - y - 4)));
       } else {
-        x = Math.max(4, Math.min(cur.at.x, pb.width - width - 4));
-        y = Math.max(4, Math.min(cur.at.y, pb.height - height - 4));
+        height = Math.max(30, Math.min(Math.ceil(h), pb.height - 8));
+        if (cur.center) {
+          x = (pb.width - width) / 2;
+          y = (pb.height - height) / 2;
+        } else {
+          x = Math.max(4, Math.min(cur.at.x, pb.width - width - 4));
+          y = Math.max(4, Math.min(cur.at.y, pb.height - height - 4));
+        }
+        cur.anchor = { x, y };
       }
       try {
         mvParent.contentView.removeChildView(mv);
@@ -161,14 +169,21 @@ function make(parent) {
     const at = { x: Math.round(pb.x + cur.at.x), y: Math.round(pb.y + cur.at.y) };
     const area = screen.getDisplayNearestPoint(at).workArea;
     const width = Math.max(120, Math.min(Math.ceil(w), 420));
-    const height = Math.max(30, Math.min(Math.ceil(h), area.height - 16));
-    let x, y;
-    if (cur.center) {
-      x = area.x + Math.round((area.width - width) / 2);
-      y = area.y + Math.round((area.height - height) / 2);
+    let x, y, height;
+    if (cur.anchor && mw.isVisible()) {
+      x = Math.max(area.x + 4, Math.min(cur.anchor.x, area.x + area.width - width - 4));
+      y = cur.anchor.y;
+      height = Math.max(30, Math.min(Math.ceil(h), Math.max(60, area.y + area.height - y - 4)));
     } else {
-      x = Math.max(area.x + 4, Math.min(at.x, area.x + area.width - width - 4));
-      y = Math.max(area.y + 4, Math.min(at.y, area.y + area.height - height - 4));
+      height = Math.max(30, Math.min(Math.ceil(h), area.height - 16));
+      if (cur.center) {
+        x = area.x + Math.round((area.width - width) / 2);
+        y = area.y + Math.round((area.height - height) / 2);
+      } else {
+        x = Math.max(area.x + 4, Math.min(at.x, area.x + area.width - width - 4));
+        y = Math.max(area.y + 4, Math.min(at.y, area.y + area.height - height - 4));
+      }
+      cur.anchor = { x, y };
     }
     // Screenshot runs keep the menu off the screen and never take the focus.
     if (test) {

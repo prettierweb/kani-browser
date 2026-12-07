@@ -99,7 +99,7 @@ else process.on('uncaughtException', (err) => {
   crashLogging = false;
 });
 
-const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'kani', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', marksBarSource: 'custom', marksBarItems: [], shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
+const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], pinnedTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'native', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', marksBarSource: 'custom', marksBarItems: [], shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
   ddg: 'https://duckduckgo.com/?q=',
   google: 'https://www.google.com/search?q=',
@@ -3006,13 +3006,11 @@ function pipMiniPage(mode, frameUrl, chrome) {
   if (fill && chrome) {
     bar = doc.createElement('div');
     bar.title = 'Drag to move the video';
-    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:28px;z-index:2147483647;display:flex;align-items:center;padding:0 6px;background:linear-gradient(rgba(0,0,0,.62),rgba(0,0,0,0));cursor:move;opacity:.62;transition:opacity .15s;user-select:none;touch-action:none';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:28px;z-index:2147483647;display:flex;align-items:center;gap:4px;padding:0 6px;background:linear-gradient(rgba(0,0,0,.68),rgba(0,0,0,0));cursor:move;opacity:0;transition:opacity .15s;user-select:none;touch-action:none';
     const grab = doc.createElement('span');
     grab.textContent = '⠿';
     grab.style.cssText = 'color:#fff;font:700 15px system-ui,sans-serif;pointer-events:none';
     bar.appendChild(grab);
-    bar.addEventListener('mouseenter', () => (bar.style.opacity = '1'));
-    bar.addEventListener('mouseleave', () => (bar.style.opacity = '.62'));
     btn = doc.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Back to tab';
@@ -3022,14 +3020,30 @@ function pipMiniPage(mode, frameUrl, chrome) {
       e.stopImmediatePropagation();
       back();
     }, true);
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.title = 'Close picture in picture';
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'width:20px;height:20px;padding:0;border:0;border-radius:6px;background:rgba(18,20,19,.85);color:#fff;font:700 14px/1 system-ui,sans-serif;cursor:pointer;display:grid;place-items:center';
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      try { el.pause && el.pause(); } catch {}
+      back();
+    }, true);
     bar.appendChild(btn);
+    bar.appendChild(closeBtn);
     root.appendChild(bar);
     grip = doc.createElement('div');
     grip.title = 'Drag to resize the video';
-    grip.style.cssText = 'position:fixed;right:0;bottom:0;width:24px;height:24px;z-index:2147483647;cursor:nwse-resize;opacity:.75;touch-action:none;border-radius:8px 0 0 0;background-color:rgba(18,20,19,.82);background-image:repeating-linear-gradient(135deg,transparent 0 3px,rgba(255,255,255,.72) 3px 4px);border-top:1px solid rgba(255,255,255,.25);border-left:1px solid rgba(255,255,255,.25)';
-    grip.addEventListener('mouseenter', () => (grip.style.opacity = '1'));
-    grip.addEventListener('mouseleave', () => (grip.style.opacity = '.75'));
+    grip.style.cssText = 'position:fixed;right:0;bottom:0;width:18px;height:18px;z-index:2147483647;cursor:nwse-resize;opacity:0;transition:opacity .15s;touch-action:none;border-radius:6px 0 0 0;background:rgba(18,20,19,.72);border-top:1px solid rgba(255,255,255,.25);border-left:1px solid rgba(255,255,255,.25)';
     root.appendChild(grip);
+    const showChrome = () => ((bar.style.opacity = '1'), (grip.style.opacity = '.85'));
+    const hideChrome = () => ((bar.style.opacity = '0'), (grip.style.opacity = '0'));
+    doc.addEventListener('pointerenter', showChrome);
+    doc.addEventListener('pointerleave', hideChrome);
+    bar.addEventListener('mouseenter', showChrome);
+    grip.addEventListener('mouseenter', showChrome);
     slide(bar, 'move');
     slide(grip, 'size');
   } else if (chrome) {
@@ -5951,6 +5965,7 @@ function setupIpc() {
     const pt = winAt(at);
     menu.popup(win, phoneItems(id), pt ? { at: pt } : {});
   });
+  on('phone:twin', () => activeId && splitView(activeId));
   on('tab:out', (id) => tabOut(id, screen.getCursorScreenPoint()));
 
   handle('freeze', async () => {

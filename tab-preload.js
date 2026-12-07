@@ -591,11 +591,41 @@ if (window.top === window) {
   let scrollSpeed = 1;
   let syncOn = false;
   let syncingUntil = 0;
+  const onWheel = (e) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+    const dx = e.deltaX * scale;
+    const dy = e.deltaY * scale;
+    if (!dx && !dy) return;
+    if (syncOn && Date.now() > syncingUntil) {
+      ipcRenderer.send('page:scrolled', { dx: dx * scrollSpeed, dy: dy * scrollSpeed });
+    }
+    if (scrollSpeed === 1) return;
+    let el = e.target instanceof Element ? e.target : null;
+    while (el && el !== document.documentElement && el !== document.body) {
+      if (canScroll(el, dx, dy)) break;
+      el = el.parentElement;
+    }
+    const target = el && el !== document.documentElement && el !== document.body ? el : (document.scrollingElement || document.documentElement);
+    if (!target) return;
+    e.preventDefault();
+    target.scrollBy({ left: dx * scrollSpeed, top: dy * scrollSpeed, behavior: 'auto' });
+  };
+  let wheelMode = 'off'; // 'off' | 'passive' | 'active'
+  const syncWheelListener = () => {
+    const want = scrollSpeed !== 1 ? 'active' : syncOn ? 'passive' : 'off';
+    if (want === wheelMode) return;
+    if (wheelMode !== 'off') window.removeEventListener('wheel', onWheel, { passive: wheelMode === 'passive' });
+    wheelMode = want;
+    if (wheelMode !== 'off') window.addEventListener('wheel', onWheel, { passive: wheelMode === 'passive' });
+  };
   ipcRenderer.on('page:scroll', (_e, speed) => {
     scrollSpeed = Number(speed) || 1;
+    syncWheelListener();
   });
   ipcRenderer.on('page:sync-on', (_e, on) => {
     syncOn = !!on;
+    syncWheelListener();
   });
   ipcRenderer.on('page:sync-scroll', (_e, { dx = 0, dy = 0 } = {}) => {
     syncingUntil = Date.now() + 80;
@@ -647,26 +677,6 @@ if (window.top === window) {
     if (horiz && ((dx > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) || (dx < 0 && el.scrollLeft > 0))) return true;
     return false;
   };
-  window.addEventListener('wheel', (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
-    const dx = e.deltaX * scale;
-    const dy = e.deltaY * scale;
-    if (!dx && !dy) return;
-    if (syncOn && Date.now() > syncingUntil) {
-      ipcRenderer.send('page:scrolled', { dx: dx * scrollSpeed, dy: dy * scrollSpeed });
-    }
-    if (scrollSpeed === 1) return;
-    let el = e.target instanceof Element ? e.target : null;
-    while (el && el !== document.documentElement && el !== document.body) {
-      if (canScroll(el, dx, dy)) break;
-      el = el.parentElement;
-    }
-    const target = el && el !== document.documentElement && el !== document.body ? el : (document.scrollingElement || document.documentElement);
-    if (!target) return;
-    e.preventDefault();
-    target.scrollBy({ left: dx * scrollSpeed, top: dy * scrollSpeed, behavior: 'auto' });
-  }, { passive: false });
 
   // Capture web Notification() calls from signed-in sites into Kani's Notification Center.
   try {

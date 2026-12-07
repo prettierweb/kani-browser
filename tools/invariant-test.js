@@ -246,6 +246,22 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
   else bad('sitelook.js later()', 'the carry-over of parts over the cap was not found');
 }
 
+// 11. UX regressions: Ctrl+, opens Look, Clear wash has a non-zero adaptive floor, and menus lock anchor on submenu resize.
+{
+  const uiJs = read('ui/ui.js');
+  const menuJs = read('menu.js');
+  if (/look:\s*\(\)\s*=>\s*openLook\('look'\)/.test(uiJs)) ok("ui/ui.js: Ctrl+, opens Look ('look') by default");
+  else bad('ui/ui.js: Ctrl+, shortcut', "expected look: () => openLook('look')");
+  if (/washPct\s*=\s*isDark\s*\?/.test(uiJs) && uiJs.includes('--sheet-wash')) ok('ui/ui.js: Clear mode uses adaptive wash floor (prevents 0% grey-mauve washout)');
+  else bad('ui/ui.js: Clear wash floor', 'adaptive washPct / --sheet-wash not found');
+  if (menuJs.includes('cur.anchor')) ok('menu.js: submenu resize locks menu anchor (no upward jump)');
+  else bad('menu.js: menu anchor lock', 'cur.anchor not found in menu:size');
+  if (/pipMode:\s*'native'/.test(mainSrc)) ok("main.js: default pipMode is 'native' (not experimental inside-Kani overlay)");
+  else bad('main.js: default pipMode', "expected pipMode: 'native' in DEFAULTS");
+  if (!/addEventListener\(\s*'wheel'[\s\S]{0,900}passive:\s*false/.test(tabPreload)) ok('tab-preload.js: no unconditional non-passive wheel listener (preserves GPU compositor scrolling)');
+  else bad('tab-preload.js: unconditional passive:false wheel listener', 'disables GPU compositor scrolling on every page');
+}
+
 console.log(`\nInvariant suite: ${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);
 

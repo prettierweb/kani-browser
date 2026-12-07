@@ -38,6 +38,8 @@ let lookTab = 'look'; // Look (how Kani looks) or Settings (how it behaves): one
 let lookGo = null; // switches the Look panel last built to one of the two (its .el is that panel's body)
 const ICONS = {
   bell: '<path d="M12.2 10.5c-.6-.7-1-1.5-1-3.1a3.2 3.2 0 1 0-6.4 0c0 1.6-.4 2.4-1 3.1-.3.3-.1.9.4.9h7.6c.5 0 .7-.6.4-.9z"/><path d="M6.6 13a1.6 1.6 0 0 0 2.8 0"/>',
+  mobile: '<rect x="4.5" y="1.8" width="7" height="12.4" rx="1.4"/><path d="M7.2 11.8h1.6"/>',
+  more: '<circle class="fill" cx="3.5" cy="8" r="1.25"/><circle class="fill" cx="8" cy="8" r="1.25"/><circle class="fill" cx="12.5" cy="8" r="1.25"/>',
   gear: '<path d="M6.9 3.4 7.1 1.8h1.8l.2 1.6 1.3.6 1.4-1 1.2 1.2-1 1.4.6 1.3 1.6.2v1.8l-1.6.2-.6 1.3 1 1.4-1.2 1.2-1.4-1-1.3.6-.2 1.6H7.1l-.2-1.6-1.3-.6-1.4 1L3 11.8l1-1.4-.6-1.3-1.6-.2V7.1l1.6-.2.6-1.3-1-1.4L4.2 3l1.4 1z"/><circle cx="8" cy="8" r="2"/>',
   ext: '<path d="M5.5 2.2h1.6v1a1.1 1.1 0 0 0 2.2 0v-1h1.6a1 1 0 0 1 1 1v2h1a1.1 1.1 0 0 1 0 2.2h-1v2.4a1 1 0 0 1-1 1h-2v1a1.1 1.1 0 0 1-2.2 0v-1H5.5a1 1 0 0 1-1-1V7.8h-1a1.1 1.1 0 0 1 0-2.2h1V3.2a1 1 0 0 1 1-1z"/>',
   back: '<path d="M10 3 5 8l5 5"/>',
@@ -189,17 +191,30 @@ function applyLook() {
     document.documentElement.dataset.tabPos = tabPos;
     requestAnimationFrame(() => { sendRects(); renderTabs(false); });
   }
-  // Clear: how much of the ground colour lies over the desktop. Fully see-through is none of it.
-  root.setProperty('--wash', (100 - Math.max(0, Math.min(100, S.settings.see ?? 70))) * 0.8 + '%');
-  root.setProperty('--a', ground(swap ? p.b : p.a));
-  root.setProperty('--b', shift(swap ? p.a : p.b));
+  const rawGround = swap ? p.b : p.a;
+  const rawInk = swap ? p.a : p.b;
+  const gL = Roll.lch(rawGround).L;
+  const isDark = gL < 0.52;
+  const isClear = S.settings.material === 'clear';
+  // Clear: adaptive wash floor based on ground lightness so Clarity 100% never drops to 0% and turns dark themes
+  // into washed-out grey-mauve over Windows acrylic. Dark grounds stay 30%..82%, light grounds 38%..86%.
+  const seeNorm = Math.max(0, Math.min(100, S.settings.see ?? 70)) / 100;
+  const washPct = isDark ? Math.round(82 - seeNorm * 52) : Math.round(86 - seeNorm * 48);
+  const sheetWashPct = Math.min(92, washPct + (isDark ? 24 : 20));
+  root.setProperty('--wash', washPct + '%');
+  root.setProperty('--sheet-wash', sheetWashPct + '%');
+  // Auto-adapt ink contrast if a swap, custom edit, or Clear mode would dip below crisp readability.
+  const minInk = isClear ? 7.5 : 7.0;
+  const safeInk = Roll.ratio(rawInk, rawGround) >= minInk ? rawInk : Roll.hex(Roll.clear(Roll.lch(rawInk), rawGround, minInk, isDark));
+  root.setProperty('--a', ground(rawGround));
+  root.setProperty('--b', shift(safeInk));
   // Accent from the site: the tab you are on gives the accent (its theme colour, else its favicon's), set to a
   // lightness that reads on this ground. --c eases, so it crosses over as you change tabs.
   const site = S.settings.siteAccent && (active() || {}).tint;
   // A look's own accent keeps its hue but moves in lightness until it reads on the ground it lands on, so a
   // swapped look (or one turned dark for the planet) keeps its accent instead of going muddy.
-  const g = swap ? p.b : p.a;
-  root.setProperty('--c', site ? Roll.onto(site, g) : shift(p.c ? Roll.onto(p.c, g) : swap ? p.a : p.b));
+  const g = rawGround;
+  root.setProperty('--c', site ? Roll.onto(site, g) : shift(p.c ? Roll.onto(p.c, g) : safeInk));
   // Five-tone looks also name the surface (strip, cards, sheets) and the quiet ink; the rest mix them.
   if (p.d && !swap) {
     root.setProperty('--a2', ground(p.d));
@@ -1159,6 +1174,35 @@ mbCfgEl.onclick = () => {
   menu(mbBarMenu(), { clientX: Math.round(r.right), clientY: Math.round(r.bottom + 6) });
 };
 marksBarEl.replaceChildren(mbItemsEl, mbMoreEl, mbCfgEl);
+marksBarEl.addEventListener('dragover', (e) => {
+  if (!drag || (!drag.url && !drag.folder)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  marksBarEl.classList.add('drop');
+});
+marksBarEl.addEventListener('dragleave', (e) => {
+  if (!marksBarEl.contains(e.relatedTarget)) marksBarEl.classList.remove('drop');
+});
+marksBarEl.addEventListener('drop', (e) => {
+  marksBarEl.classList.remove('drop');
+  if (!drag || (!drag.url && !drag.folder)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const d = drag;
+  drag = null;
+  window.__kaniDragBookmark = null;
+  document.body.classList.remove('bm-dragging');
+  const entry = d.folder
+    ? { type: 'folder', title: d.title || 'Folder' }
+    : { type: 'url', title: d.title || hostOf(d.url) || d.url, url: d.url };
+  if (!mbIsPinned(entry)) {
+    mbTogglePin(entry);
+    Sound.play('drop');
+    say('Pinned "' + entry.title + '" to bookmark bar');
+  } else {
+    say('Already on bookmark bar');
+  }
+});
 marksBarEl.addEventListener('contextmenu', (e) => {
   if (e.target.closest('.mb')) return;
   e.preventDefault();
@@ -1443,6 +1487,11 @@ function renderTabs(anim) {
   tb.classList.toggle('live', !!(a && a.translated));
   tb.title = a && a.translated ? (a.translated === 'working' ? 'Translating' : 'Translated' + (a.lang ? ' from ' + a.lang : '') + ': click for the original') : 'This page is in ' + ((a && a.lang) || 'another language') + ': translate it to English';
   $('#b-over').classList.toggle('live', ui === 'over');
+  const mob = $('#b-mobile');
+  if (mob) {
+    mob.disabled = !a || !a.url || !!a.app;
+    mob.classList.toggle('live', !!(a && (a.twin || a.phone)));
+  }
   const here = (kind) => (!!a && a.url === appUrlOf(kind)) || ui === kind || isDocked(kind);
   $('#b-marks').classList.toggle('live', here('marks'));
   $('#b-look').classList.toggle('live', here('look') && lookTab === 'look');
@@ -1659,19 +1708,18 @@ async function tabDragMove(e) {
     if (ui === 'bar') await closeUi(true);
     if (tabDrag !== d) return;
     d.el.classList.add('lift');
-    await coverOn('drag');
-    if (tabDrag !== d) return;
-    // Every page on screen but the one being dragged can be dropped on.
+    // Compute panes and show drop zones immediately so fast drags never feel sluggish or miss.
     const R = tileRects(S.shown);
     d.panes = S.shown.filter((id) => id !== d.id).map((id) => ({ id, r: R.get(id) }));
     d.full = S.shown.length >= 4 && !S.shown.includes(d.id);
+    const litEl = $('.lit', dropEl) || h('div', { class: 'lit' }, h('span'));
     dropEl.replaceChildren(...d.panes.map((p) => {
       const o = h('div', { class: 'pane-out' });
       Object.assign(o.style, { left: p.r.x + 'px', top: p.r.y + 'px', width: p.r.w + 'px', height: p.r.h + 'px' });
       return o;
-    }), $('.lit', dropEl) || h('div', { class: 'lit' }, h('span')));
-    if (!$('.lit', dropEl)) dropEl.append(h('div', { class: 'lit' }, h('span')));
+    }), litEl);
     dropEl.hidden = false;
+    coverOn('drag');
   }
   if (!d.panes) return;
   const x = e.clientX - st.left;
@@ -1681,16 +1729,21 @@ async function tabDragMove(e) {
   if (p) {
     const fx = (x - p.r.x) / p.r.w;
     const fy = (y - p.r.y) / p.r.h;
-    const edge = Math.min(fx, 1 - fx, fy, 1 - fy);
     let side = 'center';
-    if (edge < 0.28 && !d.full) side = edge === fx ? 'left' : edge === 1 - fx ? 'right' : edge === fy ? 'top' : 'bottom';
+    if (!d.full) {
+      if (fy < 0.2 && fx > 0.18 && fx < 0.82) side = 'top';
+      else if (fy > 0.8 && fx > 0.18 && fx < 0.82) side = 'bottom';
+      else if (fx < 0.4) side = 'left';
+      else if (fx > 0.6) side = 'right';
+    }
     const r = { ...p.r };
     if (side === 'left' || side === 'right') r.w = (p.r.w - GAP) / 2;
     if (side === 'right') r.x = p.r.x + p.r.w - r.w;
     if (side === 'top' || side === 'bottom') r.h = (p.r.h - GAP) / 2;
     if (side === 'bottom') r.y = p.r.y + p.r.h - r.h;
     const swap = S.shown.includes(d.id);
-    hit = { id: p.id, side, r, say: side !== 'center' ? '' : (swap ? 'Swap with ' : 'Replace ') + tabTitle(p.id) };
+    const LABELS = { left: 'Tile left', right: 'Tile right', top: 'Tile top', bottom: 'Tile bottom' };
+    hit = { id: p.id, side, r, say: side !== 'center' ? LABELS[side] : (swap ? 'Swap with ' : 'Replace ') + tabTitle(p.id) };
   }
   d.hit = hit;
   const lit = $('.lit', dropEl);
@@ -1946,8 +1999,8 @@ function actions() {
   add('Home', 'Ctrl+T', () => openBar('new'), { stay: true });
   add('What Kani can do', '', () => openSheet('about'), { stay: true });
   add('Report a bug', '> bug', () => reportBug());
-  add('Settings', 'Ctrl+,', () => openLook('settings'), { stay: true });
-  add('Look', '', () => openLook('look'), { stay: true });
+  add('Look', 'Ctrl+,', () => openLook('look'), { stay: true });
+  add('Settings', '', () => openLook('settings'), { stay: true });
   if (S.pass.state === 'ready') add('Proton Pass', 'Ctrl+Shift+X', () => api.send('pass:open'));
   if (t) add('Find on this page', 'Ctrl+F', () => openFind());
   if (t && t.url) add('Emoji', 'Ctrl+.', () => setTimeout(() => openEmoji({ page: true }), 250));
@@ -2283,6 +2336,8 @@ function editText(el, value) {
 let drag = null;
 document.addEventListener('dragend', () => {
   drag = null;
+  window.__kaniDragBookmark = null;
+  document.body.classList.remove('bm-dragging');
   document.querySelectorAll('.drop').forEach((x) => x.classList.remove('drop'));
 });
 function canDrag(el, what, text) {
@@ -2290,6 +2345,10 @@ function canDrag(el, what, text) {
   el.addEventListener('dragstart', (e) => {
     e.stopPropagation();
     drag = what;
+    if (what && (what.url || what.folder)) {
+      window.__kaniDragBookmark = what;
+      document.body.classList.add('bm-dragging');
+    }
     Sound.play('lift');
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', text || '');
@@ -2980,7 +3039,20 @@ async function buildMarks(startFolder, keep) {
   const row = (m, where) => {
     const host = hostOf(m.url);
     const path = at_.get(m);
-    const el = h('div', { class: 'row', title: m.url, onclick: (e) => leaveTo(m.url, e) }, fav(icons[host], host || m.title), h('div', null, h('div', { class: 'name' }, m.title), h('div', { class: 'host' }, where ? `${host}, ${where}` : host)));
+    const barEntry = { type: 'url', title: m.title || host || m.url, url: m.url };
+    const pinBtn = h('button', {
+      class: 'bm-pin' + (mbIsPinned(barEntry) ? ' on' : ''),
+      title: mbIsPinned(barEntry) ? 'Remove from bookmark bar' : 'Pin to bookmark bar',
+      onclick: (e) => {
+        e.stopPropagation();
+        mbTogglePin(barEntry);
+        const now = mbIsPinned(barEntry);
+        pinBtn.classList.toggle('on', now);
+        pinBtn.title = now ? 'Remove from bookmark bar' : 'Pin to bookmark bar';
+        say(now ? 'Pinned to bookmark bar' : 'Removed from bookmark bar');
+      },
+    }, '★');
+    const el = h('div', { class: 'row', title: m.url, onclick: (e) => leaveTo(m.url, e) }, fav(icons[host], host || m.title), h('div', null, h('div', { class: 'name' }, m.title), h('div', { class: 'host' }, where ? `${host}, ${where}` : host)), pinBtn);
     const home = cols.find((f) => f.items.includes(m));
     onMenu(el, () => {
       const dockCur = window.KaniHomeBento ? window.KaniHomeBento.dockGet() : [];
@@ -3012,7 +3084,7 @@ async function buildMarks(startFolder, keep) {
         ['Remove bookmark', () => edit({ do: 'remove', path })],
       ];
     });
-    canDrag(el, { path }, m.url);
+    canDrag(el, { path, url: m.url, title: m.title || host || m.url }, m.url);
     if (!where) canDrop(el, (x) => !x.folder && x.path && !samePath(x.path, path), (x) => edit({ do: 'move', path: x.path, to: path.slice(0, -1), at: path[path.length - 1] }));
     return el;
   };
@@ -3021,7 +3093,20 @@ async function buildMarks(startFolder, keep) {
     'div',
     { class: 'board' },
     cols.map((f) => {
-      const head = h('h2', { title: f.path }, h('span', null, f.title), h('i', null, String(f.items.length)));
+      const fEntry = !f.root ? { type: 'folder', title: f.title } : null;
+      const fPin = fEntry ? h('button', {
+        class: 'bm-pin' + (mbIsPinned(fEntry) ? ' on' : ''),
+        title: mbIsPinned(fEntry) ? 'Remove folder from bookmark bar' : 'Pin folder to bookmark bar',
+        onclick: (e) => {
+          e.stopPropagation();
+          mbTogglePin(fEntry);
+          const now = mbIsPinned(fEntry);
+          fPin.classList.toggle('on', now);
+          fPin.title = now ? 'Remove folder from bookmark bar' : 'Pin folder to bookmark bar';
+          say(now ? 'Pinned "' + f.title + '" to bookmark bar' : 'Removed from bookmark bar');
+        },
+      }, '★') : null;
+      const head = h('h2', { title: f.path }, h('span', null, f.title), fPin, h('i', null, String(f.items.length)));
       const sec = h('section', { 'data-at': f.at.join('.') }, head, h('div', { class: 'list' }, f.items.map((m) => row(m)), !f.items.length && h('p', { class: 'none' }, 'Drag bookmarks here.')));
       canDrop(sec, (x) => !!x.path && !(x.folder && (f.root || samePath(x.path, f.at))), (x) => {
         if (!x.folder) return edit({ do: 'move', path: x.path, to: f.at });
@@ -3049,7 +3134,7 @@ async function buildMarks(startFolder, keep) {
         ['New folder', newFolder],
         [f.total ? `Delete folder and its ${f.total} bookmarks` : 'Delete folder', () => edit({ do: 'remove', path: f.at })],
       ]);
-      canDrag(head, { path: f.at, folder: true }, f.title);
+      canDrag(head, { path: f.at, folder: true, title: f.title }, f.title);
       return sec;
     }),
     h('button', { class: 'newcol', onclick: newFolder }, 'New folder'),
@@ -3199,20 +3284,25 @@ async function buildShield() {
     says.textContent = SAYS[+level.value];
     level.oninput = () => { says.textContent = SAYS[+level.value]; };
     level.onchange = () => api.send('shield:level', { host: st.host, level: +level.value });
-    // Two clicks, because it signs you out of the site.
+    // Two clicks, because it signs you out of the site. Keep label compact so the button never wraps or jumps.
     forget.hidden = !st.host;
-    if (sure !== st.host) forget.textContent = 'Forget ' + st.host;
+    if (sure !== st.host) {
+      forget.textContent = 'Forget ' + st.host;
+      forget.title = 'Clears cookies and site data for ' + st.host;
+    }
     forget.onclick = async () => {
       if (sure !== st.host) {
         sure = st.host;
-        forget.textContent = 'Signs you out of ' + st.host + '. Click again';
+        forget.textContent = 'Confirm forget?';
+        forget.title = 'Signs you out of ' + st.host + '. Click again to confirm.';
+        say('Signs you out of ' + st.host + '. Click again to confirm.');
         return;
       }
       sure = '';
       forget.disabled = true;
       await api.invoke('site:forget', st.host);
       forget.disabled = false;
-      forget.textContent = st.host + ' forgotten, reloaded';
+      forget.textContent = 'Forgotten';
     };
     foot.textContent = st.state === 'loading'
       ? 'Getting the block lists. This takes a few seconds the first time.'
@@ -6214,8 +6304,9 @@ function buildLook() {
   const s = S.settings;
   const seg = (key, options) => {
     const box = h('div', { class: 'seg' });
+    const cur = key === 'siteLook' ? (s[key] || 'off') : s[key];
     for (const [value, label] of options) {
-      box.append(h('button', { class: 'opt' + (s[key] === value ? ' sel' : ''), onclick: (e) => {
+      box.append(h('button', { class: 'opt' + (cur === value ? ' sel' : ''), onclick: (e) => {
         [...box.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
         set({ [key]: value });
       } }, label));
@@ -6239,7 +6330,18 @@ function buildLook() {
   const tonesEl = toneEditor(set);
   const accentSeg = seg('siteAccent', [[false, 'From the look'], [true, 'From the site']]);
   const pad = colourPad(set, tonesEl, accentSeg);
-  onLook = () => (paintHue(), paintStrength(), paintGrad(), drawMine(), (strength.seeLine.hidden = S.settings.material !== 'clear'), document.activeElement !== strength && (strength.value = String(S.settings.strength ?? 100)), requestAnimationFrame(() => (tonesEl.redraw(), pad.isConnected && (pad.redraw(), paintGrad()))));
+  onLook = () => {
+    paintHue();
+    paintStrength();
+    paintGrad();
+    drawMine();
+    const isClear = S.settings.material === 'clear';
+    strength.seeLine.classList.toggle('dim', !isClear);
+    strength.seeInput.disabled = !isClear;
+    if (strength.syncMats) strength.syncMats();
+    if (document.activeElement !== strength) strength.value = String(S.settings.strength ?? 100);
+    requestAnimationFrame(() => (tonesEl.redraw(), pad.isConnected && (pad.redraw(), paintGrad())));
+  };
   const presets = h('div', { class: 'lk-looks' });
   // Rolled and kept looks sit above the presets. Keep saves the roll in use for good; Remove on a kept one
   // puts it back among the rolled. Redrawn only when one of them or the pick changes.
@@ -6313,13 +6415,12 @@ function buildLook() {
   };
   paintStrength();
   strength.addEventListener('input', () => set({ strength: +strength.value }));
-  // Clear only: from a solid colour to nothing but the blurred desktop. Its own slider, because Roll and Reset put
-  // Strength back to full.
-  const see = h('input', { type: 'range', class: 'plain', min: '0', max: '100', step: '1', value: String(s.see ?? 70) });
+  // Clear only: from deeper tint to clearer glass, kept in a permanent slot so switching Matte/Clear never shifts layout.
+  const see = h('input', { type: 'range', class: 'plain', min: '0', max: '100', step: '1', value: String(s.see ?? 70), disabled: S.settings.material !== 'clear' });
   see.style.background = 'linear-gradient(to right, var(--a), color-mix(in oklch, var(--b) 22%, transparent))';
   see.addEventListener('input', () => set({ see: +see.value }));
-  strength.seeLine = h('div', { class: 'line', title: 'Clear only: from solid colour to nothing but your blurred desktop' }, h('label', null, 'Clarity'), see);
-  strength.seeLine.hidden = S.settings.material !== 'clear';
+  strength.seeInput = see;
+  strength.seeLine = h('div', { class: 'line' + (S.settings.material !== 'clear' ? ' dim' : ''), title: 'Clear surface: balance desktop blur with your theme colour' }, h('label', null, 'Clarity'), see);
   // Gradient: none, to the ground drifting through the look's other colours (applyLook, paintWash). The strip shows the drift.
   const grad = h('input', { type: 'range', class: 'plain', min: '0', max: '100', step: '1', value: String(s.gradient || 0) });
   function paintGrad() {
@@ -6345,17 +6446,21 @@ function buildLook() {
     ['Whole screen', 'F11'], ['Compact: the tab bar out of sight', 'Ctrl+Shift+S', 'compact'], ['Desktop and phone side by side', 'Ctrl+Shift+M', 'twin'],
     ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['View source', 'Ctrl+U'], ['Inspect', 'F12'],
   ];
-  // Clearing takes two clicks: the first one says what you lose.
+  // Clearing takes two clicks: keep the armed label concise so sibling buttons never wrap or shift.
   const clearBtn = (label, warn, kind) => {
-    const b = h('button', { class: 'opt' }, label);
+    const b = h('button', { class: 'opt', title: warn }, label);
     let armed = false;
     b.onclick = async () => {
       if (!armed) {
         armed = true;
-        b.textContent = warn + ' Click again';
+        b.classList.add('sel');
+        b.textContent = 'Confirm ' + label.split(' ')[0].toLowerCase() + '?';
+        b.title = warn + ' Click again to confirm.';
+        say(warn + ' Click again to confirm.');
         return;
       }
       b.disabled = true;
+      b.classList.remove('sel');
       await api.invoke('data:clear', kind);
       Sound.play('sweep');
       b.textContent = 'Cleared';
@@ -7122,11 +7227,15 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
   };
   drawExtensions();
 
-  // Matte and Clear are the two he lives in; the other materials wait behind More (or show when one of them is on).
-  const mats = seg('material', [['matte', 'Matte'], ['clear', 'Clear'], ['glass', 'Glass'], ['planet', 'Planet'], ['wild', 'Wild']]);
-  const few = ['matte', 'clear'].includes(S.settings.material || 'matte');
-  mats.classList.toggle('few', few);
-  const moreMats = few && h('button', { class: 'opt quiet', title: 'Glass, Planet and Wild', onclick: (e) => (mats.classList.remove('few'), e.currentTarget.remove()) }, 'More');
+  // Primary surface toggle: Matte vs Clear (fixed layout, never shifts). Experimental materials live in Advanced.
+  const mats = seg('material', [['matte', 'Matte'], ['clear', 'Clear']]);
+  const extraMats = seg('material', [['glass', 'Glass'], ['planet', 'Planet'], ['wild', 'Wild']]);
+  strength.syncMats = () => {
+    const m = S.settings.material || 'matte';
+    mats.show(m);
+    extraMats.show(m);
+  };
+  strength.syncMats();
   // How many tones Roll makes. Picking a number rolls one at once, so you see what it means.
   const tones = h('div', { class: 'seg', title: 'How many colours a Roll makes: 2 is ground and ink, 3 adds an accent, 4 adds a surface' });
   for (const [v, label] of [[0, 'Any'], [2, '2'], [3, '3'], [4, '4']]) tones.append(h('button', { class: 'opt' + ((S.settings.rollTones || 0) === v ? ' sel' : ''), 'data-rt': String(v), 'aria-label': v ? v + ' tones' : 'Any number of tones', onclick: (e) => {
@@ -7136,15 +7245,18 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     rollLook();
   } }, label));
   const adjust = h('div', { class: 'adj' },
+    strength.pad,
+    tonesEl,
     h('div', { class: 'line', title: 'Turns every colour of the look round the wheel together' }, h('label', null, 'Hue'), hue),
     h('div', { class: 'line', title: 'How much colour the ground has, from grey to all of it' }, h('label', null, 'Strength'), strength),
-    strength.seeLine,
     strength.gradLine,
+    h('div', { class: 'line', title: 'How many colours Roll generates' }, h('label', null, 'Roll tones'), tones),
     h('div', { class: 'line', title: 'From the site: the accent is the colour of the site you are on (its theme colour, else the main colour of its icon), and changes as you change tabs' }, h('label', null, 'Accent'), strength.accentSeg),
-    h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), seg('siteLook', [['off', 'Original'], ['tint', 'Tint']])),
+    h('div', { class: 'line', title: 'Experimental window materials' }, h('label', null, 'More'), extraMats),
+    h('div', { class: 'line' }, h('label', null, ''), h('button', { class: 'opt quiet', title: 'Hue, Swap and Strength back to how the look came', onclick: () => ((hue.value = 0), (strength.value = 100), set({ hue: 0, swap: false, strength: 100, gradient: 0 })) }, 'Reset adjustments')),
   );
   adjust.hidden = !lookMore;
-  const adjustBtn = h('button', { class: 'disc' + (lookMore ? ' on' : ''), 'aria-expanded': String(lookMore), title: 'Hue, strength, clarity, gradient, where the accent comes from, and websites', onclick: () => {
+  const adjustBtn = h('button', { class: 'disc' + (lookMore ? ' on' : ''), 'aria-expanded': String(lookMore), title: 'Color pad, individual tones, hue, strength, gradient, and experimental surfaces', onclick: () => {
     lookMore = !lookMore;
     try {
       localStorage.setItem('kani_look_adjust', lookMore ? '1' : '0');
@@ -7152,19 +7264,17 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     adjust.hidden = !lookMore;
     adjustBtn.classList.toggle('on', lookMore);
     adjustBtn.setAttribute('aria-expanded', String(lookMore));
-  } }, 'Adjust', ico('fwd'));
+    if (lookMore) requestAnimationFrame(() => (tonesEl.redraw(), strength.pad.isConnected && strength.pad.redraw()));
+  } }, 'Advanced', ico('fwd'));
   const lookHalf = h('div', { class: 'lk-look' },
     h('div', { class: 'lk-ctl' },
-      h('div', { class: 'line' }, h('label', null, 'Surface'), mats, moreMats),
-      strength.pad,
+      h('div', { class: 'line' }, h('label', null, 'Surface'), mats),
+      strength.seeLine,
+      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), seg('siteLook', [['off', 'Original'], ['tint', 'Tint']])),
       h('div', { class: 'rollrow' },
-        h('button', { class: 'opt roll', title: 'A new look each press: a ground, an ink that reads on it, and an accent placed by a colour harmony', onclick: rollLook }, 'Roll'),
-        tones,
-        h('span', { class: 'gap' }),
-        h('button', { class: 'opt quiet', title: 'The ground and the ink change places', onclick: () => set({ swap: !S.settings.swap }) }, 'Swap'),
-        h('button', { class: 'opt quiet', title: 'Hue, Swap and Strength back to how the look came', onclick: () => ((hue.value = 0), (strength.value = 100), set({ hue: 0, swap: false, strength: 100 })) }, 'Reset'),
+        h('button', { class: 'opt roll', title: 'Generate a fresh, high-contrast theme automatically', onclick: rollLook }, 'Roll theme'),
+        h('button', { class: 'opt quiet', title: 'Flip ground and ink with automatic contrast', onclick: () => set({ swap: !S.settings.swap }) }, 'Swap light/dark'),
       ),
-      tonesEl,
       adjustBtn,
       adjust,
     ),
@@ -7797,6 +7907,44 @@ if (bSync) {
   };
 }
 $('#b-over').onclick = () => openOver();
+const bMobile = $('#b-mobile');
+if (bMobile) {
+  bMobile.onclick = () => S.activeId && api.send('phone:twin');
+  bMobile.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!S.activeId) return;
+    const r = bMobile.getBoundingClientRect();
+    api.send('phone:menu', S.activeId, { x: Math.round(r.left), y: Math.round(r.bottom + 6) });
+  });
+}
+const bMore = $('#b-more');
+if (bMore) {
+  bMore.onclick = () => {
+    const r = bMore.getBoundingClientRect();
+    const at = { clientX: Math.round(r.right - 220), clientY: Math.round(r.bottom + 6) };
+    const a = active();
+    const web = !!(a && a.url && !a.app);
+    menu([
+      ['Bookmarks', () => openSheet('marks'), 'Ctrl+B'],
+      ['History', () => openSheet('history'), 'Ctrl+H'],
+      ['Mail', () => openMail(), 'Ctrl+M'],
+      ['Downloads', () => openSheet('downloads'), 'Ctrl+J'],
+      ['Applications', () => openSheet('jobs'), 'Ctrl+Shift+J'],
+      ['Emoji', () => openEmoji({ at: bMore.getBoundingClientRect() }), 'Ctrl+.'],
+      S.pass && S.pass.state === 'ready' ? ['Proton Pass', () => api.send('pass:open'), 'Ctrl+Shift+X'] : null,
+      '-',
+      web ? ['Mobile preview', () => S.activeId && api.send('phone:twin'), 'Ctrl+Shift+M'] : null,
+      ['Look', () => openLook('look'), 'Ctrl+,'],
+      ['Settings', () => openLook('settings')],
+      '-',
+      ['What Kani does', () => openSheet('about')],
+      ['Report a bug', () => reportBug()],
+      '-',
+      ['Customize toolbar', toolbarToggleItems()],
+    ], at);
+  };
+}
 $('#b-marks').onclick = () => openSheet('marks');
 $('#b-claude').onclick = (e) => claudeMenu(e);
 $('#b-look').onclick = () => openLook('look');
@@ -7888,7 +8036,7 @@ api.on('cmd', (name, a) => {
     chatask: () => claudeAsk(a || ''),
     chatpick: () => claudePick(a || {}),
     chatpop: () => claudePop(a),
-    look: () => openLook('settings'),
+    look: () => openLook('look'),
     extensions: () => {
       setCat = 'extensions';
       openLook('settings');
@@ -8751,55 +8899,79 @@ window.addEventListener('wheel', (e) => {
 
 /* ---------- right-click toolbar icon customization ---------- */
 const TOOL_ITEMS = [
-  ['b-about', 'What Kani does'],
-  ['b-bug', 'Report a bug'],
   ['b-over', 'Overview'],
-  ['b-mail', 'Mail'],
-  ['b-emoji', 'Emoji'],
-  ['b-marks', 'Bookmarks'],
-  ['b-down', 'Downloads'],
-  ['b-jobs', 'Applications'],
+  ['b-mobile', 'Mobile preview'],
   ['b-site', 'Site look'],
   ['b-look', 'Look'],
   ['b-shield', 'Shields'],
-  ['b-pass', 'Proton Pass'],
   ['b-notifs', 'Notifications'],
-  ['b-settings', 'Settings'],
   ['b-claude', 'AI Dashboard'],
+  ['b-marks', 'Bookmarks'],
+  ['b-mail', 'Mail'],
+  ['b-emoji', 'Emoji'],
+  ['b-down', 'Downloads'],
+  ['b-jobs', 'Applications'],
+  ['b-pass', 'Proton Pass'],
+  ['b-settings', 'Settings'],
+  ['b-about', 'What Kani does'],
+  ['b-bug', 'Report a bug'],
 ];
-function applyHiddenTools() {
+// Secondary tools live in the overflow menu by default unless the user explicitly pins them to the strip.
+const SECONDARY_TOOLS = new Set(['b-about', 'b-bug', 'b-mail', 'b-emoji', 'b-marks', 'b-settings']);
+function isToolShown(id) {
   const hidden = new Set((S && S.settings && S.settings.hiddenTools) || []);
+  const pinned = new Set((S && S.settings && S.settings.pinnedTools) || []);
+  if (SECONDARY_TOOLS.has(id)) return pinned.has(id) && !hidden.has(id);
+  return !hidden.has(id);
+}
+function applyHiddenTools() {
   for (const [id] of TOOL_ITEMS) {
     const el = $('#' + id);
-    if (el) el.classList.toggle('tool-off', hidden.has(id));
+    if (el) el.classList.toggle('tool-off', !isToolShown(id));
   }
+}
+function toggleToolVisible(id) {
+  const hidden = new Set((S && S.settings && S.settings.hiddenTools) || []);
+  const pinned = new Set((S && S.settings && S.settings.pinnedTools) || []);
+  const shown = isToolShown(id);
+  if (SECONDARY_TOOLS.has(id)) {
+    if (shown) { pinned.delete(id); hidden.delete(id); }
+    else { pinned.add(id); hidden.delete(id); }
+  } else {
+    if (shown) hidden.add(id);
+    else hidden.delete(id);
+  }
+  const patch = { hiddenTools: [...hidden], pinnedTools: [...pinned] };
+  if (S && S.settings) Object.assign(S.settings, patch);
+  applyHiddenTools();
+  api.send('settings:set', patch);
+}
+function toolbarToggleItems() {
+  return [
+    ...TOOL_ITEMS.map(([id, label]) => [
+      (isToolShown(id) ? '✓  ' : '    ') + label,
+      () => toggleToolVisible(id),
+    ]),
+    '-',
+    ['Reset to default toolbar', () => {
+      const patch = { hiddenTools: [], pinnedTools: [] };
+      if (S && S.settings) Object.assign(S.settings, patch);
+      applyHiddenTools();
+      api.send('settings:set', patch);
+    }],
+  ];
 }
 const toolsEl = $('#tools');
 if (toolsEl) {
   onMenu(toolsEl, (e) => {
-    const hidden = new Set((S && S.settings && S.settings.hiddenTools) || []);
-    const save = (next) => {
-      const list = [...next];
-      if (S && S.settings) S.settings.hiddenTools = list;
-      applyHiddenTools();
-      api.send('settings:set', { hiddenTools: list });
-    };
     const btn = e.target && e.target.closest ? e.target.closest('button[id]') : null;
     const hit = btn && TOOL_ITEMS.find(([id]) => id === btn.id);
     const items = [];
     if (hit) {
-      items.push([`Hide "${hit[1]}"`, () => { hidden.add(hit[0]); save(hidden); }]);
+      items.push([`Hide "${hit[1]}"`, () => toggleToolVisible(hit[0])]);
       items.push('-');
     }
-    items.push(['Toolbar icons', TOOL_ITEMS.map(([id, label]) => [
-      (hidden.has(id) ? '    ' : '✓  ') + label,
-      () => {
-        if (hidden.has(id)) hidden.delete(id);
-        else hidden.add(id);
-        save(hidden);
-      },
-    ])]);
-    if (hidden.size) items.push(['Show all toolbar icons', () => save(new Set())]);
+    items.push(['Toolbar icons', toolbarToggleItems()]);
     return items;
   });
 }
@@ -8850,49 +9022,60 @@ async function buildNotifs() {
   const res = await api.invoke('notifs:list').catch(() => ({ items: [], unread: 0 }));
   const items = res.items || [];
   setBellCount(res.unread || 0);
-  const mode = (S && S.settings && S.settings.notifMode) || 'bell';
+  let mode = (S && S.settings && S.settings.notifMode) || 'bell';
   const modeSeg = h('div', { class: 'seg' }, ...[['bell', 'Bell only'], ['toast', 'Toast'], ['desktop', 'Desktop']].map(([k, label]) =>
     h('button', {
       class: 'opt' + (mode === k ? ' sel' : ''),
-      onclick: () => {
+      'data-m': k,
+      onclick: (e) => {
+        mode = k;
         if (S && S.settings) S.settings.notifMode = k;
         api.send('settings:set', { notifMode: k });
-        buildNotifs();
+        [...modeSeg.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
       },
     }, label),
   ));
   const sites = ['All', ...new Set(items.map((x) => x.site))];
   if (!sites.includes(ntFilter)) ntFilter = 'All';
-  const filters = h('div', { class: 'nt-filters' }, ...sites.map((s) =>
-    h('button', { class: ntFilter === s ? 'on' : '', onclick: () => ((ntFilter = s), buildNotifs()) }, s),
-  ));
-  const list = ntFilter === 'All' ? items : items.filter((x) => x.site === ntFilter);
-  const feed = h(
-    'div',
-    { class: 'nt-feed' },
-    ...(list.length
-      ? list.map((x) =>
-          h(
-            'div',
-            { class: 'nt-row' + (x.unread ? ' unread' : ''), onclick: () => (closeUi(), api.send('notifs:do', { op: 'open', id: x.id })) },
-            h('div', { class: 'nt-fav' }, (x.site || 'K').slice(0, 2)),
+  const feed = h('div', { class: 'nt-feed' });
+  const renderFeed = () => {
+    const list = ntFilter === 'All' ? items : items.filter((x) => x.site === ntFilter);
+    feed.replaceChildren(
+      ...(list.length
+        ? list.map((x) =>
             h(
               'div',
-              null,
-              h('div', { class: 'nt-top' }, h('b', null, x.who), h('span', null, ago(x.at))),
-              h('div', { class: 'nt-ctx' }, x.site + (x.project && x.project !== x.site ? ' · ' + x.project : '')),
-              x.body ? h('div', { class: 'nt-body' }, x.body) : '',
+              { class: 'nt-row' + (x.unread ? ' unread' : ''), onclick: () => (closeUi(), api.send('notifs:do', { op: 'open', id: x.id })) },
+              h('div', { class: 'nt-fav' }, (x.site || 'K').slice(0, 2)),
               h(
                 'div',
-                { class: 'nt-acts' },
-                h('button', { onclick: (e) => (e.stopPropagation(), api.send('notifs:do', { op: 'dismiss', id: x.id })) }, 'Dismiss'),
-                x.host ? h('button', { onclick: (e) => (e.stopPropagation(), api.send('notifs:do', { op: 'mute', host: x.host })) }, 'Mute ' + x.site) : '',
+                null,
+                h('div', { class: 'nt-top' }, h('b', null, x.who), h('span', null, ago(x.at))),
+                h('div', { class: 'nt-ctx' }, x.site + (x.project && x.project !== x.site ? ' · ' + x.project : '')),
+                x.body ? h('div', { class: 'nt-body' }, x.body) : '',
+                h(
+                  'div',
+                  { class: 'nt-acts' },
+                  h('button', { onclick: (e) => (e.stopPropagation(), api.send('notifs:do', { op: 'dismiss', id: x.id })) }, 'Dismiss'),
+                  x.host ? h('button', { onclick: (e) => (e.stopPropagation(), api.send('notifs:do', { op: 'mute', host: x.host })) }, 'Mute ' + x.site) : '',
+                ),
               ),
             ),
-          ),
-        )
-      : [h('div', { style: 'padding:28px 16px;text-align:center;color:var(--b2);font-size:13px' }, 'All caught up. Notifications from signed-in sites will appear here.')]),
-  );
+          )
+        : [h('div', { style: 'padding:28px 16px;text-align:center;color:var(--b2);font-size:13px' }, 'All caught up. Notifications from signed-in sites will appear here.')]),
+    );
+  };
+  const filters = h('div', { class: 'nt-filters' }, ...sites.map((s) =>
+    h('button', {
+      class: ntFilter === s ? 'on' : '',
+      onclick: (e) => {
+        ntFilter = s;
+        [...filters.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget));
+        renderFeed();
+      },
+    }, s),
+  ));
+  renderFeed();
   sheet.replaceChildren(
     h(
       'header',

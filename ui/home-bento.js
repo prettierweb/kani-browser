@@ -446,6 +446,30 @@
     // Nothing on a tile removes it by a slip of the hand: right-click has Remove, and a removed tile can be put back.
     const openBg = o.openBg || ((url) => url && api.send('nav:go', { text: url, newTab: true, bg: true }));
     const dockEl = h('div', { class: 'gs-dock' });
+    dockEl.addEventListener('dragover', (e) => {
+      const d = window.__kaniDragBookmark;
+      if (!d || !d.url) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dockEl.classList.add('drop');
+    });
+    dockEl.addEventListener('dragleave', (e) => {
+      if (!dockEl.contains(e.relatedTarget)) dockEl.classList.remove('drop');
+    });
+    dockEl.addEventListener('drop', (e) => {
+      dockEl.classList.remove('drop');
+      const d = window.__kaniDragBookmark;
+      if (!d || !d.url) return;
+      e.preventDefault();
+      e.stopPropagation();
+      window.__kaniDragBookmark = null;
+      document.body.classList.remove('bm-dragging');
+      const cur = dockGet();
+      if (!cur.some((x) => x.url === d.url)) {
+        dockSet([...cur, { name: d.title || hostOf(d.url) || 'Site', url: d.url }]);
+        dockG.draw(true);
+      }
+    });
     const dockRow = h('div', { class: 'gs-dockrow' }, dockEl);
     addOut = addEsc = () => {}; // a picker left open on a home that was redrawn is gone with it
     let adder = null; // the + picker, while it is open: { el, paint, g (whose tiles), at (a fence's box), focus }
@@ -1174,6 +1198,30 @@
         placeFence(f);
       };
       fenceEls.set(f.id, { el, draw, tileFit });
+      el.addEventListener('dragover', (e) => {
+        const d = window.__kaniDragBookmark;
+        if (!d || !d.url) return;
+        e.preventDefault();
+        e.stopPropagation();
+        el.classList.add('drop');
+      });
+      el.addEventListener('dragleave', (e) => {
+        if (!el.contains(e.relatedTarget)) el.classList.remove('drop');
+      });
+      el.addEventListener('drop', (e) => {
+        el.classList.remove('drop');
+        const d = window.__kaniDragBookmark;
+        if (!d || !d.url) return;
+        e.preventDefault();
+        e.stopPropagation();
+        window.__kaniDragBookmark = null;
+        document.body.classList.remove('bm-dragging');
+        if (!f.items.some((x) => x.url === d.url)) {
+          f.items.push({ name: d.title || hostOf(d.url) || 'Site', url: d.url });
+          draw();
+          save('added ' + (d.title || hostOf(d.url) || 'site') + ' to ' + f.name);
+        }
+      });
       wrap.append(el);
       draw();
       return el;
