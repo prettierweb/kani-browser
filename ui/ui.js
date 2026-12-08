@@ -49,7 +49,7 @@ const ICONS = {
   over: '<path d="M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z"/>',
   marks: '<path d="M4 2.5h8v11l-4-3-4 3z"/>',
   mail: '<rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2.5 5l5.5 4 5.5-4"/>',
-  claude: '<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z"/>',
+  claude: '<circle class="ai-track" cx="8" cy="8" r="5.6"/><path class="ai-arc" d="M8 2.4a5.6 5.6 0 0 1 5.6 5.6"/><circle class="ai-dot fill" cx="8" cy="8" r="1.6"/><path class="ai-check" d="M5.2 8.2 7.1 10.1 11 6"/>',
   down: '<path d="M8 2.5v7.5M4.8 7 8 10.2 11.2 7M3 13.2h10"/>',
   jobs: '<rect x="2.5" y="5" width="11" height="8" rx="1.5"/><path d="M6 5V3.4h4V5M2.5 8.8h11"/>',
   sound: '<path d="M3 6.2h2.2L8 3.8v8.4L5.2 9.8H3z"/><path d="M10.4 5.8a3 3 0 0 1 0 4.4"/>',
@@ -5212,18 +5212,43 @@ function mediaTray(input) {
 }
 // The one Claude button, top right (Sean 11-27): it glows while any model works for him (a page chat answering, a
 // task, or a T3 chat using his tabs), and a click gives the four things he does with Claude.
+let aiWasBusy = false;
+let aiDoneTimer = 0;
 function claudeGlow() {
   const b = $('#b-claude');
+  if (!b || !S) return;
   const on = talking || tasksAll().some(working) || hands.some((x) => x.live);
+  const armed = !!(S && S.aiWin);
   b.classList.toggle('glow', on);
-  b.title = on ? 'The AI is working. Click for its tasks, or to stop it' : 'AI: ask about this page, give a task, see tasks, turn it on or off';
+  b.classList.toggle('busy', on);
+  b.classList.toggle('armed', armed && !on);
+  if (on) {
+    aiWasBusy = true;
+    clearTimeout(aiDoneTimer);
+    b.classList.remove('done');
+  } else if (aiWasBusy) {
+    aiWasBusy = false;
+    b.classList.add('done');
+    clearTimeout(aiDoneTimer);
+    aiDoneTimer = setTimeout(() => b.classList.remove('done'), 6500);
+  }
+  b.title = on
+    ? 'AI is working. Click for tasks or to stop'
+    : armed
+      ? 'AI agent active in this window (auto-allow on). Waiting for T3 instructions'
+      : 'AI: click for menu, right-click to activate agent in this window';
 }
 function claudeMenu(e) {
+  const b = $('#b-claude');
+  if (b) b.classList.remove('done');
   const run = tasksAll().filter(working).length;
   const on = S.settings.claudeHands !== false;
-  const r = $('#b-claude').getBoundingClientRect();
+  const r = b.getBoundingClientRect();
   const at = e && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) ? e : { clientX: r.left, clientY: r.bottom + 4 };
   menu([
+    [S && S.aiWin ? '✓  Agent active in this window (auto-allow)' : 'Activate agent in this window (auto-allow)', () => api.send('ai:window', 'mark')],
+    [S && S.hasAiWin ? 'Focus AI Workspace window' : 'Open AI Workspace window', () => api.send('ai:window', 'open')],
+    '-',
     ['Ask about this page', () => askThisPage(), 'Ctrl+E'],
     ['Give a task…', () => openBar('claude'), 'Ctrl+Shift+E'],
     ['Tasks', () => taskPanel(), run ? run + ' working' : tasksAll().length ? '' : 'none yet'],
@@ -8084,9 +8109,12 @@ api.on('cmd', (name, a) => {
 
 api.on('state', (s) => {
   $('#priv').hidden = !s.private;
+  const aiBadge = $('#aiwin');
+  if (aiBadge) aiBadge.hidden = !s.aiWin;
   const first = !S;
   const was = S;
   S = s;
+  claudeGlow();
   // Settings > Containers follows the workspaces main has: a new one, a rename, isolation, or a rule change.
   if (was && lookContainers && wsSig(was) !== wsSig(S)) lookContainers();
   // Settings > Extensions follows an install, a pin or a removal (it checks the list itself).

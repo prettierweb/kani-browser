@@ -457,14 +457,72 @@ async function answer_(ask) {
       }
       const h = box === document.scrollingElement ? innerHeight : box.clientHeight;
       const d = ${JSON.stringify(dir)};
-      const to = d === 'top' ? 0 : d === 'bottom' ? box.scrollHeight : box.scrollTop + (d === 'up' ? -1 : 1) * h * 0.68 * ${amount};
+      // 45% viewport step (55% overlap) so sticky headers/footers on long forms never skip rows.
+      const to = d === 'top' ? 0 : d === 'bottom' ? box.scrollHeight : box.scrollTop + (d === 'up' ? -1 : 1) * h * 0.45 * ${amount};
       box.scrollTo({ top: to, behavior: 'instant' });
       const max = box.scrollHeight - h;
       return { at: max > 0 ? Math.round((box.scrollTop / max) * 100) : 100 };
     })()`;
     const r = (await wc.executeJavaScriptInIsolatedWorld(1999, [{ code }]).catch(() => null)) || { at: 0 };
     await new Promise((ok) => setTimeout(ok, 300)); // pages that load more as you scroll
-    return after(t.id, { scrolled: r.at }, 'screen');
+    return after(t.id, { scrolled: r.at }, 'screen', true);
+  }
+  if (ask.do === 'review') {
+    const c = await inPage(wc, 'controls');
+    if (!c || !c.items) return { error: 'Could not read the form fields on this page.' };
+    const isField = (x) => /field|choice|checkbox|radio|switch|combobox|textbox|searchbox/i.test(x.kind || '');
+    const fields = c.items.filter((x) => isField(x) && x.kind !== 'password field');
+    const uploads = fields.filter((x) => x.kind === 'file field');
+    const rest = fields.filter((x) => x.kind !== 'file field');
+    const isFilled = (x) => (x.checked !== undefined ? !!x.checked : String(x.value || '').trim().length > 0);
+    const isReq = (x) => !!x.required || /\*\s*$/.test(x.name || '');
+    const missingRequired = rest.filter((x) => isReq(x) && !isFilled(x));
+    const filled = rest.filter((x) => isFilled(x));
+    const emptyOptional = rest.filter((x) => !isReq(x) && !isFilled(x));
+    return { id: t.id, title: t.title, url: t.url, review: { total: fields.length, missingRequired, filled, emptyOptional, uploads } };
+  }
+  if (ask.do === 'console') {
+    const errs = hooks.errs ? hooks.errs(t.id) : [];
+    return { id: t.id, title: t.title, url: t.url, errs };
+  }
+  if (ask.do === 'press_key') {
+    const key = String(ask.key || '').trim();
+    if (!key) return { error: 'Say which key to press (e.g. Escape, Tab, Enter, ArrowDown).' };
+    wc.sendInputEvent({ type: 'keyDown', keyCode: key });
+    if (key.length === 1) wc.sendInputEvent({ type: 'char', keyCode: key });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: key });
+    await wait(160);
+    return after(t.id, { did: `Pressed ${key}` }, 'screen', true);
+  }
+  if (ask.do === 'wait_for') {
+    const want = String(ask.text || '').trim().toLowerCase();
+    const gone = !!ask.gone;
+    const timeoutMs = Math.max(200, Math.min(20000, Number(ask.timeoutMs) || 5000));
+    if (!want) {
+      await wait(Math.min(timeoutMs, 5000));
+      return after(t.id, { waited: true }, 'screen', true);
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const body = await wc.executeJavaScriptInIsolatedWorld(1999, [{ code: '(document.body && document.body.innerText || "").toLowerCase()' }]).catch(() => '');
+      const has = String(body || '').includes(want);
+      if (gone ? !has : has) return after(t.id, { waited: true, matched: ask.text }, 'screen', true);
+      await wait(200);
+    }
+    return { error: `Timed out after ${timeoutMs}ms waiting for "${ask.text}" to ${gone ? 'disappear' : 'appear'}.` };
+  }
+  if (ask.do === 'fill_form') {
+    const fields = Array.isArray(ask.fields) ? ask.fields.slice(0, 30) : [];
+    if (!fields.length) return { error: 'Pass fields: [{ n, text|option|path, mode?: "type"|"select"|"click"|"upload" }]' };
+    const results = [];
+    for (const f of fields) {
+      const mode = f.mode || (f.option !== undefined ? 'select' : f.path !== undefined ? 'upload' : f.text !== undefined ? 'type' : 'click');
+      const sub = { ...ask, do: mode, n: f.n, text: f.text, option: f.option, path: f.path, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
+      const r = await answer_(sub);
+      if (r.error) results.push({ n: f.n, mode, ok: false, error: r.error });
+      else results.push({ n: f.n, mode, ok: true, did: r.did || '', verify: r.verify || '' });
+    }
+    return after(t.id, { batch: results }, 'screen', true);
   }
   if (ask.do === 'controls') {
     const c = await inPage(wc, 'controls');
@@ -479,6 +537,69 @@ async function answer_(ask) {
     return after(t.id, {}, 'screen', true);
   }
   if (ask.do === 'click' || ask.do === 'type') return hand(t, ask);
+  if (ask.do === 'select') {
+    const n = Math.round(Number(ask.n));
+    const option = String(ask.option || '').trim();
+    if (!(n > 0)) return { error: 'Say which dropdown/combobox by its number (n) from controls.' };
+    if (!option) return { error: 'Say which option to select.' };
+    const L = await inPage(wc, 'locate', n);
+    if (!L || L.error) return { error: L && L.error !== 'gone' ? L.error : `Control #${n} is detached or gone. Call controls again.` };
+    if (L.password || L.file) return { error: `Control #${n} is not a selectable dropdown.` };
+    if (L.choice) {
+      const r = await inPage(wc, 'poke', n, 'choose', option);
+      if (!r || r.error) return { error: `"${option}" did not match any option in "${L.label}".` };
+      await wait(200);
+      return after(t.id, { did: `Selected "${r.chose}"`, selected: r.chose }, 'screen', true);
+    }
+    // Custom searchable / async combobox (React Select, Greenhouse, Workday, Ashby):
+    // Open via mousedown+mouseup+click on container, type into inner <input>, and poll up to 800ms for async options.
+    await inPage(wc, 'poke', n, 'openCombo', option);
+    let pick = null;
+    for (let i = 0; i < 8; i++) {
+      await wait(100);
+      pick = await inPage(wc, 'poke', n, 'pickOption', option);
+      if (pick && !pick.error) break;
+    }
+    if (!pick || pick.error) {
+      // Retry without filtering in case typing cleared a non-searchable custom menu
+      await inPage(wc, 'poke', n, 'openCombo', '');
+      for (let i = 0; i < 4; i++) {
+        await wait(100);
+        pick = await inPage(wc, 'poke', n, 'pickOption', option);
+        if (pick && !pick.error) break;
+      }
+    }
+    if (!pick || pick.error) {
+      const avail = pick && Array.isArray(pick.available) && pick.available.length ? ` Available: ${pick.available.join(' | ')}` : '';
+      return { error: `Could not match "${option}" in "${L.label || 'combobox'}".${avail}` };
+    }
+    act(t.id, 'clicking', 'Selected "' + pick.chose.slice(0, 40) + '"');
+    await wait(220);
+    return after(t.id, { did: `Selected "${pick.chose}"`, selected: pick.chose }, 'screen', true);
+  }
+  if (ask.do === 'upload') {
+    const n = Math.round(Number(ask.n));
+    if (!(n > 0)) return { error: 'Say which file field or upload button by its number (n) from controls.' };
+    const filePath = path.resolve(String(ask.path || '').trim());
+    if (!filePath || !fs.existsSync(filePath)) return { error: `File not found: ${filePath}` };
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return { error: `Not a file: ${filePath}` };
+    if (st.size > 20 * 1024 * 1024) return { error: 'File is larger than 20 MB.' };
+    const ext = path.extname(filePath).toLowerCase();
+    const MIME = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.txt': 'text/plain', '.rtf': 'application/rtf', '.md': 'text/markdown', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.csv': 'text/csv' };
+    if (!MIME[ext]) return { error: `Unsupported upload file type "${ext}". Allowed: ${Object.keys(MIME).join(', ')}` };
+    const low = filePath.toLowerCase();
+    if (/(?:^|[\\/])(?:\.env|\.ssh|id_rsa|credentials|secrets|appdata)(?:[\\/]|$)|\.(?:pem|key|pfx|p12)$/i.test(low)) {
+      return { error: 'Refusing to upload a sensitive file.' };
+    }
+    const name = path.basename(filePath);
+    const b64 = fs.readFileSync(filePath).toString('base64');
+    const r = await inPage(wc, 'poke', n, 'upload', JSON.stringify({ name, mime: MIME[ext], b64 }));
+    if (!r || r.error) return { error: (r && r.error) || 'Could not attach file to that control.' };
+    act(t.id, 'typing', 'Uploaded "' + name.slice(0, 40) + '"');
+    await wait(350);
+    return after(t.id, { did: `Uploaded "${name}"`, uploaded: name }, 'screen', true);
+  }
   if (ask.do === 'point') {
     if (!t.visible) return { error: 'That tab is not on screen. Ask Sean to show it first.' };
     const steps = (Array.isArray(ask.steps) ? ask.steps : []).slice(0, 8).map((s) => ({ text: String((s && s.text) || '').slice(0, 200), note: String((s && s.note) || '').slice(0, 80) }));
@@ -532,11 +653,15 @@ async function hand(t, ask) {
   const no = (r, what) => ({ error: r === 'none' ? `Sean did not answer whether you may ${what}. Ask him in your reply.` : `Sean said no to: ${what}. Stop and ask him what he wants instead.` });
   // what would be sent: the form's fields, or (a page without a form) what Claude typed in this tab
   const sends = L.sends && L.sends.length ? L.sends : typed.get(t.id) || [];
-  // one of Sean's own tabs: he says yes once, and it joins Claude's tabs
+  // one of Sean's own tabs: auto-adopts inside an activated AI Workspace window; otherwise asks once
   if (!t.claude) {
-    const r = await say("wants to **click and type in this tab**. It joins Claude's tabs.");
-    if (r !== 'yes') return no(r, 'use one of his own tabs; open the page in a new tab of your own instead');
-    hooks.adopt(t.id);
+    if (t.aiWin) {
+      hooks.adopt(t.id);
+    } else {
+      const r = await say("wants to **click and type in this tab**. It joins Claude's tabs.");
+      if (r !== 'yes') return no(r, 'use one of his own tabs; open the page in a new tab of your own instead');
+      hooks.adopt(t.id);
+    }
   }
   const what = typing ? `type into "${L.label}"` : `press "${L.label}"`;
   if (!typing && L.risky) {
@@ -551,7 +676,7 @@ async function hand(t, ask) {
   if (!typing && L.risky) typed.delete(t.id);
   const now = hooks.tab(t.id); // an ask may have brought it to the front
   if (!now) return gone(t.id);
-  const real = now.visible;
+  const real = now.visible && now.front;
   t = now;
   // the live view's cursor sets off for the thing as the page's own does
   if (typing && !L.choice) {
@@ -618,8 +743,18 @@ async function hand(t, ask) {
     if (ask.enter) await inPage(wc, 'poke', n, 'enter');
   }
   await wait(ask.enter ? 400 : 150);
+  // Read back the actual DOM value so React/ATS masked inputs or comboboxes that reject input are caught immediately.
+  let verify = '';
+  if (!ask.enter && text) {
+    const check = (await inPage(wc, 'poke', n, 'value').catch(() => null)) || {};
+    const actual = String(check.value || '').trim();
+    const probe = text.trim().slice(0, 24).toLowerCase();
+    if (!actual || (probe && !actual.toLowerCase().includes(probe))) {
+      verify = `Field #${n} ("${L.label || 'unnamed'}") now reads "${actual.slice(0, 80)}" instead of "${text.slice(0, 60)}". Check or retry with controls/look.`;
+    }
+  }
   note(text);
-  return after(t.id, { did: `"${text.slice(0, 30)}${text.length > 30 ? '…' : ''}"` }, 'screen', true);
+  return after(t.id, { did: `"${text.slice(0, 30)}${text.length > 30 ? '…' : ''}"`, ...(verify ? { verify } : {}) }, 'screen', true);
 }
 
 // Saving (Sean 11-26): Kani writes the file, only inside a folder he allows (Downloads\Claude unless he allows more

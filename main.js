@@ -2328,6 +2328,8 @@ function snapshot() {
     workspaces: wsList().map((x) => ({ ...x, n: wsIds(x.id).length })),
     shown: shownIds(),
     private: !!(here && here.private),
+    aiWin: !!(here && here === getAiWindow()),
+    hasAiWin: !!getAiWindow(),
     // Unpackaged (a dev run or a screenshot): the AI wizard stays out of the way and opens only from Settings.
     dev: !app.isPackaged,
     settings,
@@ -2397,6 +2399,10 @@ function snapshot() {
 // whole state, and until the last of them said which tab you are on, the UI took it for "no tab" and built home
 // and the bar, only to put them away again (a flash of home at every start, and ~80 ms before the first picture).
 let holdPush = 0;
+let aiWindow = null;
+function getAiWindow() {
+  return aiWindow && wins.has(aiWindow) && !aiWindow.win.isDestroyed() ? aiWindow : (aiWindow = null);
+}
 function push() {
   if (holdPush) return;
   each(() => win.webContents.send('state', snapshot()));
@@ -2448,7 +2454,8 @@ function layoutViews() {
       t.usedAt = Date.now();
       if (t.bgHold) {
         t.bgHold = false;
-        t.view.webContents.executeJavaScript("document.querySelectorAll('video[data-__khold],audio[data-__khold]').forEach(m=>{delete m.dataset.__khold;m.play().catch(()=>{});})").catch(() => {});
+        t.view.webContents.setAudioMuted(!!t.muted);
+        t.view.webContents.executeJavaScript("(() => { const held = [...document.querySelectorAll('video[data-__khold],audio[data-__khold]')]; held.forEach(m => { delete m.dataset.__khold; m.play().catch(() => {}); }); setTimeout(() => held.forEach(m => { if (m.paused && !m.ended) m.play().catch(() => {}); }), 180); })()").catch(() => {});
       }
     }
     // Show the active view immediately; tab-preload.js already paints the Look ground at document_start so there is no white flash.
@@ -2543,6 +2550,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   wc.once('destroyed', () => (shield.gone(wcId), tabs.get(id) === t && (enter(t.w), closeTab(id))));
   fitUA(wc);
   if (ytHost(hostOf(url))) wc.setUserAgent(HONEST_UA);
+  if (t.bgHold) wc.setAudioMuted(true);
   if (wc.session === session.defaultSession) pass.addTab(wc, win); // the extension lives in the shared session only
   // whatever the page does is about the window it is in (a tab can move to another one)
   // A sleeping tab's page is a blank one standing in for it: nothing that happens there is about the tab.
@@ -6260,6 +6268,24 @@ function setupIpc() {
   // The Claude panel (chat.js): what Sean writes goes to Claude, what Claude says goes back to the window he wrote in.
   // the Stop on the Claude task pill (ui.js taskDraw): the same as Pause
   on('claude:halt', () => claudeHalt());
+  on('ai:window', (op) => {
+    if (op === 'open') {
+      const cur = getAiWindow();
+      if (cur) {
+        if (cur.win.isMinimized()) cur.win.restore();
+        cur.win.focus();
+      } else {
+        const w = newWindow(false);
+        aiWindow = w;
+        each((x) => { enter(x); push(); });
+      }
+      return;
+    }
+    if (op === 'mark') {
+      aiWindow = getAiWindow() === here ? null : here;
+      each((x) => { enter(x); push(); });
+    }
+  });
   // Pop out live view (AI Dashboard): the floating window that shows the tab a model works in
   // (id: the tab of the task picked in Tasks, from its stage's Pop out)
   on('agent:pip', (id) => agentPipOpen(id));
@@ -8377,15 +8403,17 @@ function claudeHooks() {
   const focused = () => [...wins].find((w) => !w.win.isDestroyed() && w.win.isFocused()) || here;
   return {
     tabs: () => {
-      // When the AI panel is a tab of its own in front, the page he came from counts as the one he is on.
+      // When an AI Workspace window exists, scope MCP tabs strictly to that window.
+      const aiW = getAiWindow();
       const ctx = aiContextTab();
       const panel = tabs.get(activeId);
       return [...tabs]
-        .filter(([, t]) => allowed(t))
+        .filter(([, t]) => allowed(t) && (!aiW || t.w === aiW))
         .map(([id, t]) => ({ id, title: t.title, url: t.url, active: activeOf(t.w) === id || (t.w === here && panel && panel.app && ctx && ctx.id === id), front: t.w === focused(), onScreen: t.view.getVisible(), claude: !!t.claude, group: t.task || '' }));
     },
     tab: (id) => {
-      const w = focused();
+      const aiW = getAiWindow();
+      const w = aiW || focused();
       let n = id ? Number(id) : w && activeOf(w);
       let t = tabs.get(n);
       // The AI/Look panel is a tab of its own in front: "this page" means the page he came from, the first web tab
@@ -8402,7 +8430,8 @@ function claudeHooks() {
           }
         }
       }
-      return allowed(t) ? { id: n, wc: t.view.webContents, title: t.title, url: t.url, visible: t.view.getVisible() && !t.w.win.isMinimized(), front: t.w.win.isFocused(), claude: !!t.claude, task: t.task || '' } : null;
+      if (aiW && t && t.w !== aiW) return null;
+      return allowed(t) ? { id: n, wc: t.view.webContents, title: t.title, url: t.url, visible: t.view.getVisible() && !t.w.win.isMinimized(), front: t.w.win.isFocused(), claude: !!t.claude, aiWin: t.w === aiW, task: t.task || '' } : null;
     },
     // the off-limits site a tab is on (or an address leads to), for telling Claude and offering Sean an Allow
     offTab: (id) => {
@@ -8436,6 +8465,10 @@ function claudeHooks() {
       const t = tabs.get(Number(id));
       return !!(t && t.lazy);
     },
+    errs: (id) => {
+      const t = tabs.get(Number(id));
+      return t && Array.isArray(t.errs) ? t.errs.slice(-30) : [];
+    },
     // a picture being saved goes past the ad blocker while Kani fetches it (it has no page, so the blocker refused it)
     through: (url, on) => (on ? claudeFetch.add(url) : claudeFetch.delete(url)),
     // The folders Claude may save pictures into (Sean 11-26): DownloadsClaude, and any he allows from the panel.
@@ -8456,9 +8489,10 @@ function claudeHooks() {
     // open: an address or words to search, in the tab he is on (or a new tab); gives the tab id it landed in
     // group: the task's key (Kani puts it in the task); its tabs sit together, in the task's own window when it has one
     open: (text, inNew, group) => {
+      const aiW = getAiWindow();
       const g = group ? taskGroup(group) : null;
       if (g && g.mode === 'window' && (!g.w || g.w.win.isDestroyed())) g.w = taskWindow();
-      const w = g && g.w && !g.w.win.isDestroyed() ? g.w : focused();
+      const w = g && g.w && !g.w.win.isDestroyed() ? g.w : aiW || focused();
       if (!w) return null;
       enter(w);
       const url = resolveInput(text);

@@ -93,11 +93,18 @@ function controls() {
     for (let p = up(e); p; p = up(p)) if (set.has(p) && !/^(INPUT|TEXTAREA|SELECT)$/.test(p.tagName)) return false;
     return true;
   }).slice(0, 300);
-  window.__kaniEls = list;
-  const items = list.map((e, i) => {
+  const map = (window.__kaniMap = window.__kaniMap || new Map());
+  let seq = window.__kaniSeq || 0;
+  const items = list.map((e) => {
+    let id = Number(e.getAttribute('data-kani-id')) || 0;
+    if (!id || (map.has(id) && map.get(id) !== e)) {
+      id = ++seq;
+      try { e.setAttribute('data-kani-id', String(id)); } catch {}
+    }
+    map.set(id, e);
     const r = target(e).getBoundingClientRect();
     const k = kind(e);
-    const it = { n: i + 1, kind: k, name: name(e), where: r.bottom < 0 ? 'above' : r.top > innerHeight ? 'below' : '' };
+    const it = { n: id, kind: k, name: name(e), where: r.bottom < 0 ? 'above' : r.top > innerHeight ? 'below' : '' };
     if (k === 'checkbox' || k === 'radio') it.checked = !!e.checked;
     else if (e.getAttribute('aria-checked')) it.checked = e.getAttribute('aria-checked') === 'true';
     if (k === 'text field' || k === 'big text field') it.value = tidy(e.isContentEditable ? e.innerText : e.value).slice(0, 80);
@@ -111,6 +118,7 @@ function controls() {
     if (e.required || e.getAttribute('aria-required') === 'true') it.required = true;
     return it;
   });
+  window.__kaniSeq = seq;
   // forms from another site sit in frames Kani cannot reach into: name them so Claude can open them on their own
   const frames = every('iframe[src]')
     .filter((f) => shown(f) && f.getBoundingClientRect().width > 250 && f.getBoundingClientRect().height > 150)
@@ -123,7 +131,7 @@ function controls() {
 // Finds number n again, scrolls it on screen, and says where its middle is, what it is, whether something covers it,
 // and whether pressing it could send, post, buy or delete something (then Sean says yes first).
 function locate(n) {
-  const e = (window.__kaniEls || [])[n - 1];
+  const e = (window.__kaniMap && window.__kaniMap.get(n)) || document.querySelector('[data-kani-id="' + n + '"]');
   if (!e || !e.isConnected) return { error: 'gone' };
   const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const shown = (x) => {
@@ -326,7 +334,7 @@ button.y{background:${col};color:${ground}}
 
 // When the tab is not on screen, presses and typing happen inside the page instead of as real input.
 function poke(n, how, text, clear) {
-  const e = (window.__kaniEls || [])[n - 1];
+  const e = (window.__kaniMap && window.__kaniMap.get(n)) || document.querySelector('[data-kani-id="' + n + '"]');
   if (!e || !e.isConnected) return { error: 'gone' };
   if (how === 'click') {
     const at = e.labels && getComputedStyle(e).opacity < 0.05 ? e.labels[0] || e : e;
@@ -374,6 +382,112 @@ function poke(n, how, text, clear) {
     e.dispatchEvent(new Event('input', { bubbles: true }));
     e.dispatchEvent(new Event('change', { bubbles: true }));
     return { chose: o.text.trim() };
+  }
+  if (how === 'upload') {
+    const data = JSON.parse(String(text || '{}'));
+    const findFileInput = (el) => {
+      if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') return el;
+      let cur = el;
+      for (let i = 0; i < 4 && cur; i++, cur = cur.parentElement) {
+        const hit = cur.querySelector && cur.querySelector('input[type="file"]');
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const input = findFileInput(e);
+    if (!input) return { error: 'no file input found near control' };
+    const bin = atob(data.b64 || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], data.name || 'file', { type: data.mime || 'application/octet-stream' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, name: file.name, count: input.files.length };
+  }
+  if (how === 'openCombo') {
+    const container =
+      e.closest('.select__control, [class*="select__control"], [role="combobox"]') ||
+      e.parentElement ||
+      e;
+    const fireClick = (el) => {
+      if (!el) return;
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      el.click();
+    };
+    fireClick(container);
+    if (container !== e) fireClick(e);
+    const flyout = container.querySelector('button[aria-label*="Toggle" i], button[aria-label*="flyout" i]');
+    if (flyout && flyout !== e && flyout !== container) fireClick(flyout);
+    const inp =
+      e.tagName === 'INPUT'
+        ? e
+        : container.querySelector('input:not([type=hidden])') || e.querySelector('input:not([type=hidden])');
+    if (inp) {
+      inp.focus();
+      if (text !== undefined && text !== null) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, String(text));
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    return { ok: true, hasInput: !!inp };
+  }
+  if (how === 'pickOption') {
+    const want = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const vis = (el) => {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && st.display !== 'none' && +st.opacity > 0.05;
+    };
+    const isRadio = (el) =>
+      el.matches('input[type="radio"], [role="radio"]') ||
+      !!el.closest('[role="radiogroup"]') ||
+      (el.tagName === 'LABEL' && !!el.querySelector('input[type="radio"]'));
+    // Scope to the open listbox/menu first (via aria-controls/aria-owns or visible listbox/menu containers)
+    const roots = [];
+    const cid = e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '';
+    if (cid) {
+      for (const id of cid.split(/\s+/)) {
+        const box = document.getElementById(id);
+        if (box && vis(box)) roots.push(box);
+      }
+    }
+    if (!roots.length) {
+      for (const box of document.querySelectorAll('[role="listbox"], [role="menu"], [class*="select__menu" i], [class*="listbox" i]')) {
+        if (vis(box)) roots.push(box);
+      }
+    }
+    const sels = '[role="option"], [class*="select__option" i], [id*="react-select-"][id*="-option-"], [role="menuitem"], li[data-value]';
+    const raw = (roots.length
+      ? roots.flatMap((r) => [...r.querySelectorAll(sels + ', [class*="option" i]:not(select):not(optgroup)')])
+      : [...document.querySelectorAll(sels)]
+    ).filter((el) => vis(el) && !el.contains(e) && !isRadio(el));
+    const seen = new Set();
+    const opts = [];
+    for (const el of raw) {
+      const t = tidy(el.innerText || el.textContent || '');
+      if (!t || t.length > 160 || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      opts.push({ el, text: t, low: t.toLowerCase() });
+    }
+    const hit =
+      opts.find((o) => o.low === want) ||
+      opts.find((o) => o.low.startsWith(want)) ||
+      opts.find((o) => o.low.includes(want)) ||
+      opts.find((o) => want && want.includes(o.low));
+    if (!hit) {
+      return { error: 'no match', available: opts.slice(0, 20).map((o) => o.text) };
+    }
+    hit.el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    hit.el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    hit.el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    hit.el.click();
+    return { ok: true, chose: hit.text };
   }
   if (how === 'enter') {
     const opt = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };

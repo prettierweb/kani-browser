@@ -1583,7 +1583,29 @@ html.tabout #tabs .tab.lift { opacity: .45; }
 #say { position: fixed; z-index: 30; top: 6px; left: 50%; translate: -50% 0; padding: 6px 14px; border-radius: 8px; background: var(--b); color: var(--a); font-size: 13px; pointer-events: none; }
 
 /* a private window says so, once, in the strip */
-#priv { align-self: center; margin: 0 8px; padding: 3px 9px; border-radius: 6px; font-size: 12px; background: var(--b); color: var(--a); white-space: nowrap; }
+#priv, #aiwin {
+  flex: none; height: 22px; padding: 0 9px; border-radius: 99px; font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; background: color-mix(in oklch, var(--c) 18%, var(--a2));
+  color: var(--c); border: 1px solid color-mix(in oklch, var(--c) 35%, transparent); margin-right: 4px;
+}
+/* Dynamic AI status ring (#b-claude): idle ring, armed glow, spinning arc while working, checkmark when done */
+#b-claude svg { overflow: visible; }
+#b-claude .ai-track { opacity: .45; transition: opacity .2s, stroke .2s; }
+#b-claude .ai-arc { opacity: 0; transform-origin: 8px 8px; transition: opacity .2s; }
+#b-claude .ai-dot { opacity: .8; transition: opacity .2s, transform .2s; transform-origin: 8px 8px; }
+#b-claude .ai-check { opacity: 0; stroke-width: 1.8; transition: opacity .2s; }
+#b-claude.armed { color: var(--c); }
+#b-claude.armed .ai-track { opacity: .95; }
+#b-claude.armed .ai-dot { opacity: 1; }
+#b-claude.busy { color: var(--c); }
+#b-claude.busy .ai-track { opacity: .28; }
+#b-claude.busy .ai-arc { opacity: 1; stroke-width: 1.9; animation: ai-spin .85s linear infinite; }
+#b-claude.busy .ai-dot { opacity: .35; }
+#b-claude.done { color: var(--c); }
+#b-claude.done .ai-track { opacity: .9; }
+#b-claude.done .ai-dot { opacity: 0; }
+#b-claude.done .ai-check { opacity: 1; }
+@keyframes ai-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } align-self: center; margin: 0 8px; padding: 3px 9px; border-radius: 6px; font-size: 12px; background: var(--b); color: var(--a); white-space: nowrap; }
 
 /* history: a page found by what it said shows the line it was found in */
 .hist .row.deep { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; row-gap: 4px; padding: 8px 10px; }

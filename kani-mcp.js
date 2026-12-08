@@ -82,8 +82,14 @@ const TOOLS = [
   },
   {
     name: 'scroll',
-    description: "Scroll a tab in Sean's Kani browser: down or up by screens (amount, default 1), or to the top or bottom. Gives back how far down it is and the text now on screen.",
+    description: "Scroll a tab in Sean's Kani browser: down or up with 55% overlap (amount, default 1 = 45% of screen so form rows are never skipped), or to the top or bottom. Gives back how far down it is, the text on screen, and the numbered controls on screen.",
     inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'] }, amount: { type: 'number' } } },
+  },
+  {
+    name: 'review',
+    description:
+      "Audit every form field across the entire page (not just on screen) before asking Sean to submit: lists missing required fields, filled fields with their current values, empty optional fields, and file upload fields.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' } } },
   },
   {
     name: 'controls',
@@ -114,6 +120,93 @@ const TOOLS = [
       },
       required: ['n', 'text'],
     },
+  },
+  {
+    name: 'select',
+    description:
+      "Select an option from a native <select> or custom searchable combobox (React Select, Greenhouse, Workday, Ashby) by control number n. Opens the dropdown, filters for option, clicks the best match, and returns the verified selection (or available options if no match).",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        n: { type: 'number', description: 'Control number from controls' },
+        option: { type: 'string', description: 'Option text to search and select' },
+      },
+      required: ['n', 'option'],
+    },
+  },
+  {
+    name: 'upload',
+    description:
+      "Attach a local file (such as a resume PDF/DOCX) to a file upload field or Attach button (number n from controls). Only allows standard document/image types (.pdf, .docx, .doc, .txt, .md, .png, .jpg, .webp, .csv) under 20 MB.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        n: { type: 'number', description: 'Number of the file field or Attach button from controls' },
+        path: { type: 'string', description: 'Absolute path to the local file to upload' },
+      },
+      required: ['n', 'path'],
+    },
+  },
+  {
+    name: 'fill_form',
+    description:
+      "Batch-fill multiple form fields in a single call. Pass fields: [{ n, text|option|path, mode?: 'type'|'select'|'click'|'upload', label?, overwrite? }]. Returns per-field status and verification.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              n: { type: 'number' },
+              mode: { type: 'string', enum: ['type', 'select', 'click', 'upload'] },
+              text: { type: 'string' },
+              option: { type: 'string' },
+              path: { type: 'string' },
+              label: { type: 'string' },
+              overwrite: { type: 'boolean' },
+            },
+            required: ['n'],
+          },
+        },
+      },
+      required: ['fields'],
+    },
+  },
+  {
+    name: 'wait_for',
+    description:
+      "Wait until text appears (or disappears with gone: true) on the page, up to timeoutMs (default 5000). Useful for multi-step forms, spinners, and resume parsing.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        text: { type: 'string', description: 'Text to wait for (optional; if omitted, waits timeoutMs)' },
+        gone: { type: 'boolean', description: 'Wait for text to disappear instead of appear' },
+        timeoutMs: { type: 'number', description: 'Max wait in ms (default 5000, max 20000)' },
+      },
+    },
+  },
+  {
+    name: 'press_key',
+    description: "Press a keyboard key (e.g. 'Escape', 'Tab', 'Enter', 'ArrowDown', 'ArrowUp') in the tab.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        key: { type: 'string', description: 'Key name: Escape, Tab, Enter, ArrowDown, ArrowUp, Backspace, etc.' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'console',
+    description: "Return recent console errors recorded on the tab to diagnose silent form or button failures.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' } } },
   },
   {
     name: 'back',
@@ -258,13 +351,53 @@ async function call_(name, r) {
   if (name === 'save_image') return { content: [{ type: 'text', text: `Saved ${r.w}x${r.h} picture "${r.alt}" (${Math.round(r.bytes / 1024)} KB) from tab ${r.id} to:\n${r.file}` }] };
   if (name === 'close') return { content: [{ type: 'text', text: `Closed tab ${r.id}: ${r.title}` }] };
   if (name === 'controls') return { content: [{ type: 'text', text: `Tab ${r.id}: ${r.title}\n${r.url}${r.mine ? '' : "\n(one of Sean's own tabs: the first click or type asks him)"}${listed(r.controls)}` }] };
+  if (name === 'console') {
+    const errs = Array.isArray(r.errs) ? r.errs : [];
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Console errors for Tab ${r.id}: ${r.title}\n${r.url}\n\n` + (errs.length ? errs.map((e, i) => `${i + 1}. ${typeof e === 'string' ? e : e.msg || JSON.stringify(e)}`).join('\n') : '(no console errors recorded)'),
+        },
+      ],
+    };
+  }
+  if (name === 'review' && r.review) {
+    const rv = r.review;
+    const fmt = (x) =>
+      `#${x.n} ${x.kind} "${x.name}"` +
+      (x.value ? ` = "${x.value}"` : '') +
+      (x.checked !== undefined ? (x.checked ? ' [x]' : ' [ ]') : '') +
+      (x.where ? ` (${x.where} the screen)` : '');
+    const sec = (title, arr) => `${title} (${arr.length}):\n${arr.length ? arr.map(fmt).join('\n') : '(none)'}`;
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `Form review for Tab ${r.id}: ${r.title}\n${r.url}\n\n` +
+            [
+              sec('MISSING REQUIRED', rv.missingRequired),
+              sec('FILLED', rv.filled),
+              sec('FILE UPLOADS', rv.uploads),
+              sec('EMPTY OPTIONAL', rv.emptyOptional),
+            ].join('\n\n'),
+        },
+      ],
+    };
+  }
   if (r.part === 'screen' || ['open', 'switch'].includes(name))
     return {
       content: [
         {
           type: 'text',
           text:
-            `Tab ${r.id}: ${r.title}\n${r.url}${r.scrolled !== undefined ? `\n${r.scrolled}% of the way down. On screen:` : ''}\n\n${page(r.text)}${r.cut ? '\n\n(cut short; read for all of it)' : ''}` +
+            `Tab ${r.id}: ${r.title}\n${r.url}${r.scrolled !== undefined ? `\n${r.scrolled}% of the way down. On screen:` : ''}` +
+            (r.uploaded ? `\nUploaded: ${r.uploaded}` : '') +
+            (r.selected ? `\nSelected: ${r.selected}` : '') +
+            (Array.isArray(r.batch) ? `\nBatch results:\n${r.batch.map((b) => `  #${b.n} (${b.mode}): ${b.ok ? 'OK ' + b.did + (b.verify ? ' [WARN: ' + b.verify + ']' : '') : 'ERR ' + b.error}`).join('\n')}` : '') +
+            (r.verify ? `\n\nVERIFY WARNING: ${r.verify}` : '') +
+            `\n\n${page(r.text)}${r.cut ? '\n\n(cut short; read for all of it)' : ''}` +
             listed(r.controls, true) +
             (r.signIn ? `\n\nThis page asks Sean to sign in. Never type a password: stop and tell him to sign in himself in tab ${r.id} (a bar on the page says so), then carry on when he says.` : ''),
         },
