@@ -27,11 +27,11 @@ svg .fill { fill: currentColor; stroke: none; }
 
 /* ---------- strip ---------- */
 
-#strip { height: 44px; padding: 6px 8px; display: flex; align-items: center; gap: 4px; -webkit-app-region: drag; }
+#strip { height: 44px; padding: 6px 8px; display: flex; align-items: center; gap: 4px; -webkit-app-region: drag; overflow: hidden; }
 #strip button, #tabs { -webkit-app-region: no-drag; }
 #nav, #tools, #win { display: flex; gap: 2px; flex: none; }
-#drag { flex: 1; min-width: 40px; align-self: stretch; }
-#win { margin-left: 8px; }
+#drag { flex: 1 1 8px; min-width: 8px; align-self: stretch; }
+#win { margin-left: 4px; flex: none; }
 
 /* Extensions: the ones pinned sit in the strip; the puzzle opens the rest, each with its own pin. */
 #exts { display: flex; align-items: center; gap: 2px; flex: none; height: 32px; -webkit-app-region: no-drag; }
@@ -83,7 +83,7 @@ svg .fill { fill: currentColor; stroke: none; }
 }
 #w-close:hover { background: var(--b) !important; color: var(--a) !important; }
 
-#tabs { display: flex; gap: 4px; flex: none; height: 32px; }
+#tabs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; overflow: hidden; height: 32px; }
 .tab {
   position: relative; flex: none; height: 32px; border-radius: 8px; overflow: hidden; background: var(--a2); color: var(--b2);
   display: flex; align-items: center; gap: 8px; padding-left: 10px; white-space: nowrap;
@@ -1597,15 +1597,33 @@ html.tabout #tabs .tab.lift { opacity: .45; }
 #b-claude.armed { color: var(--c); }
 #b-claude.armed .ai-track { opacity: .95; }
 #b-claude.armed .ai-dot { opacity: 1; }
-#b-claude.busy { color: var(--c); }
+#b-claude.busy { color: var(--ai-col, var(--c)); }
 #b-claude.busy .ai-track { opacity: .28; }
 #b-claude.busy .ai-arc { opacity: 1; stroke-width: 1.9; animation: ai-spin .85s linear infinite; }
 #b-claude.busy .ai-dot { opacity: .35; }
+#b-claude.multi { position: relative; }
+#b-claude.multi svg { opacity: 0; }
+#b-claude.multi::after {
+  content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--ai-conic);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.4px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.4px), #000 calc(100% - 2px));
+  animation: ai-spin .85s linear infinite;
+}
 #b-claude.done { color: var(--c); }
 #b-claude.done .ai-track { opacity: .9; }
 #b-claude.done .ai-dot { opacity: 0; }
 #b-claude.done .ai-check { opacity: 1; }
-@keyframes ai-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } align-self: center; margin: 0 8px; padding: 3px 9px; border-radius: 6px; font-size: 12px; background: var(--b); color: var(--a); white-space: nowrap; }
+@keyframes ai-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+#ai-prompt {
+  position: absolute; top: 10px; right: 12px; z-index: 9;
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-radius: 10px;
+  background: var(--a2); color: var(--b); border: 1px solid color-mix(in oklch, var(--c) 38%, transparent);
+  box-shadow: 0 14px 36px -10px rgb(0 0 0 / .55); font-size: 13px;
+}
+#ai-prompt .aip-msg { font-weight: 500; margin-right: 4px; }
+#ai-prompt .opt { height: 28px; padding: 0 10px; font-size: 12.5px; } align-self: center; margin: 0 8px; padding: 3px 9px; border-radius: 6px; font-size: 12px; background: var(--b); color: var(--a); white-space: nowrap; }
 
 /* history: a page found by what it said shows the line it was found in */
 .hist .row.deep { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; row-gap: 4px; padding: 8px 10px; }

@@ -311,8 +311,30 @@ function door() {
   }
   return { open: !!(server && server.listening), clients: [...new Set(callers.values())], last: lastAsk };
 }
+const AGENT_COLORS = ['#d8f24a', '#38bdf8', '#ff6a3d', '#c084fc', '#facc15', '#34d399'];
+const agentColors = new Map();
+function agentIdentity(pid, client) {
+  const key = pid > 0 ? String(pid) : String(client || 'agent');
+  let info = agentColors.get(key);
+  if (!info) {
+    const idx = agentColors.size;
+    const color = AGENT_COLORS[idx % AGENT_COLORS.length];
+    const base = client && !/^(mcp|node|kani)$/i.test(client) ? client : 'Agent';
+    info = { color, idx: idx + 1, label: `${base} ${idx + 1}` };
+    agentColors.set(key, info);
+  }
+  return info;
+}
+const agentLastTab = new Map();
 async function answer(ask) {
   const pid = Number(ask && ask.pid);
+  const ag = agentIdentity(pid, ask && ask.client);
+  // Scope each agent to its own last-used tab when `tab` is omitted so 2+ agents never fight over active focus.
+  if (ask && !ask.tab && ask.do !== 'open' && ask.do !== 'tabs' && pid > 0 && agentLastTab.has(pid)) {
+    const owned = agentLastTab.get(pid);
+    if (hooks.tab(owned)) ask = { ...ask, tab: owned };
+  }
+  if (ask && ask.tab && pid > 0) agentLastTab.set(pid, Number(ask.tab));
   if (Number.isInteger(pid) && pid > 0 && (callers.has(pid) || callers.size < 50)) callers.set(pid, String(ask.client || '').slice(0, 40));
   if (ask.do === 'hello') return { ok: true };
   lastAsk = Date.now();
@@ -355,12 +377,12 @@ async function answer(ask) {
   }
   const t0 = hooks.tab(ask.do === 'open' ? null : ask.tab);
   const n = ++asks;
-  hooks.did({ n, verb: VERB[ask.do], live: true, id: t0 && t0.id, group: key, title: ask.do === 'open' ? String(ask.url || '') : t0 ? t0.title : '' });
+  hooks.did({ n, verb: VERB[ask.do], live: true, id: t0 && t0.id, group: key, color: ag.color, agentLabel: ag.label, pid, title: ask.do === 'open' ? String(ask.url || '') : t0 ? t0.title : '' });
   if (t0 && NOW[ask.do]) act(t0.id, NOW[ask.do][0], ask.do === 'scroll' && ask.direction ? 'Scrolling ' + (/^(top|bottom)$/.test(ask.direction) ? 'to the ' : '') + String(ask.direction).slice(0, 8) : NOW[ask.do][1]);
   const r = await answer_(ask);
   if (!r.closed) rest(r.id || (t0 && ask.do !== 'open' && t0.id));
   const how = r.error ? '' : ask.do === 'scroll' ? (r.scrolled >= 100 ? 'to the bottom' : r.scrolled <= 0 ? 'to the top' : r.scrolled + '% down') : r.did || '';
-  hooks.did({ n, verb: VERB[ask.do], live: false, id: r.id || (t0 && t0.id), group: key, title: r.title || (t0 && t0.title) || '', url: r.url || '', how, error: r.error || '', dir: r.dir || '' });
+  hooks.did({ n, verb: VERB[ask.do], live: false, id: r.id || (t0 && t0.id), group: key, color: ag.color, agentLabel: ag.label, pid, title: r.title || (t0 && t0.title) || '', url: r.url || '', how, error: r.error || '', dir: r.dir || '' });
   return told(a, r);
 }
 let asks = 0;
@@ -368,11 +390,13 @@ let asks = 0;
 async function answer_(ask) {
   if (ask.do === 'tabs') return { tabs: hooks.tabs() };
   if (ask.do === 'open') {
-    const id = hooks.open(ask.url, !!ask.newTab, ask.group ? String(ask.group) : '');
-    if (!id) return { error: 'Could not open that (only web pages and files).' };
+    const inNew = !!(ask.newTab || ask.new_tab);
+    const id = await hooks.open(ask.url, inNew, ask.group ? String(ask.group) : '', ask.client || '');
+    if (!id) return { error: 'Could not open that (cancelled or only web pages and files).' };
+    if (Number(ask.pid) > 0) agentLastTab.set(Number(ask.pid), id);
     hooks.seen(id);
     act(id, 'looking', 'Opening ' + String(ask.url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/^file:.*\//, '').slice(0, 80));
-    return after(id, {}, 'main', !!ask.newTab);
+    return after(id, {}, 'main', inNew);
   }
   if (ask.do === 'switch') {
     if (!hooks.switchTo(ask.tab)) return gone(ask.tab);
@@ -475,10 +499,22 @@ async function answer_(ask) {
     const uploads = fields.filter((x) => x.kind === 'file field');
     const rest = fields.filter((x) => x.kind !== 'file field');
     const isFilled = (x) => (x.checked !== undefined ? !!x.checked : String(x.value || '').trim().length > 0);
-    const isReq = (x) => !!x.required || /\*\s*$/.test(x.name || '');
-    const missingRequired = rest.filter((x) => isReq(x) && !isFilled(x));
+    const isReq = (x) => !!x.required || /\*\s*$/.test(x.name || '') || /\*\s*$/.test(x.group || '');
+    const reqGroups = new Map();
+    for (const x of rest) {
+      if ((x.kind === 'checkbox' || x.kind === 'radio') && x.group && isReq(x)) {
+        const g = reqGroups.get(x.group) || { first: x, checked: false };
+        if (x.checked) g.checked = true;
+        reqGroups.set(x.group, g);
+      }
+    }
+    const groupedNames = new Set(reqGroups.keys());
+    const missingRequired = [
+      ...rest.filter((x) => !groupedNames.has(x.group) && isReq(x) && !isFilled(x)),
+      ...[...reqGroups.entries()].filter(([, g]) => !g.checked).map(([name, g]) => ({ n: g.first.n, kind: g.first.kind + ' group', name, where: g.first.where })),
+    ];
     const filled = rest.filter((x) => isFilled(x));
-    const emptyOptional = rest.filter((x) => !isReq(x) && !isFilled(x));
+    const emptyOptional = rest.filter((x) => !groupedNames.has(x.group) && !isReq(x) && !isFilled(x));
     return { id: t.id, title: t.title, url: t.url, review: { total: fields.length, missingRequired, filled, emptyOptional, uploads } };
   }
   if (ask.do === 'console') {
@@ -696,13 +732,15 @@ async function hand(t, ask) {
   const pillSay = typing ? (L.choice ? 'Choosing "' : 'Typing "') + txt.slice(0, 40) + (txt.length > 40 ? '…' : '') + '"' + (L.choice ? ' in' : ' into') + named : 'Clicking' + named;
   act(t.id, typing ? 'typing' : 'clicking', pillSay, { x: L.x, y: L.y, rect: L.rect, vw: L.w, vh: L.h });
   const z = wc.getZoomFactor() || 1;
+  const ag = agentIdentity(Number(ask && ask.pid), ask && ask.client);
+  const curLook = { ...(hooks.look(t.task) || {}), c: ag.color, a: '#101214', tag: ag.label };
   const glide = async () => {
-    await inPage(wc, 'cursor', L.x, L.y, cursors.get(t.id), true, hooks.look(t.task), pillSay);
+    await inPage(wc, 'cursor', L.x, L.y, cursors.get(t.id), true, curLook, pillSay);
     cursors.set(t.id, { x: L.x, y: L.y });
   };
   const press = async () => {
+    if (now.visible) await glide();
     if (!real) return inPage(wc, 'poke', n, 'click');
-    await glide();
     const p = { x: Math.round(L.x * z), y: Math.round(L.y * z) };
     wc.sendInputEvent({ type: 'mouseMove', ...p });
     wc.sendInputEvent({ type: 'mouseDown', ...p, button: 'left', clickCount: 1 });
@@ -716,7 +754,7 @@ async function hand(t, ask) {
   const text = String(ask.text == null ? '' : ask.text).slice(0, 20000);
   const note = (v) => typed.set(t.id, [...(typed.get(t.id) || []).filter(([k]) => k !== (L.label || 'Field')), [L.label || 'Field', v.slice(0, 120)]].slice(-10));
   if (L.choice) {
-    if (real) await glide();
+    if (now.visible) await glide();
     const r = await inPage(wc, 'poke', n, 'choose', text);
     if (!r || r.error) return { error: `"${text}" is not one of the choices in "${L.label}". controls lists them.` };
     note(r.chose);
@@ -739,6 +777,7 @@ async function hand(t, ask) {
       wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
     }
   } else {
+    if (now.visible) await glide();
     await inPage(wc, 'poke', n, 'fill', text, ask.clear);
     if (ask.enter) await inPage(wc, 'poke', n, 'enter');
   }

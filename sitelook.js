@@ -618,12 +618,14 @@ function tint(pal) {
       `html${X}{background-color:${css(P.a, P.see === 'clear' ? 0.22 : P.see ? 0.74 : 1)}!important;color-scheme:${light(P.a) > 0.5 ? 'light' : 'dark'}!important;` +
         // the scrollbar (main.js SCROLLBAR) in the look's ink, the accent while it is held
         `--kani-sb:${css(P.b, 0.34)};--kani-sb-on:${css(P.b, 0.62)};--kani-sb-held:${css(P.c, 0.9)}}`,
+      `body${X}{background-color:${css(P.a, P.see === 'clear' ? 0.22 : P.see ? 0.74 : 1)}!important;color:${css(P.b)}!important}`,
       `[data-kx]${X}{background-image:none!important}`,
       `.__kfb${X}::before,.__kfa${X}::after{background-image:none!important}`,
       // YouTube's ambient mode paints a blurred copy of the video behind the player, up under the header: on a tinted
       // page it showed as a near-black block.
       '#cinematics,#cinematics-container,ytd-watch-flexy #cinematics{display:none!important}',
       `[data-kb]${X}{border-color:${P.see === 'clear' ? css(P.b, 0.14) : css(mix(P.a, P.b, 0.22))}!important}`,
+      `input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color])${X},textarea${X},select${X}{color:${css(P.b)}!important;caret-color:${css(P.c)}!important;background-color:${css(mix(P.a, P.b, 0.08))}!important;border-color:${css(mix(P.a, P.b, 0.24))}!important}`,
     ];
     // Clear: no frosting anywhere on the page. Over a see-through page Chromium draws a site's frosting black (X's top
     // bar), and draws no blur at all for ours.
@@ -893,10 +895,18 @@ function undo() {
   // the page and every shadow root the tint went into (X's chat)
   const scopes = [document, ...((K && K.roots) || [])];
   for (const s of scopes) for (const el of s.querySelectorAll('[class*="__k"]')) for (const c of [...el.classList]) if (/^__k(f[ab]$|[ab]-)/.test(c)) el.classList.remove(c);
-  for (const id of ['__kani_reader', '__kani_reader_css', '__kani_tint']) {
+  for (const id of ['__kani_reader', '__kani_reader_css', '__kani_tint', '__kani_tint_pre']) {
     const el = document.getElementById(id);
     if (el) el.remove();
   }
+  for (const el of document.querySelectorAll('style[id^="__kani_tint"]')) el.remove();
+  try {
+    document.documentElement.style.removeProperty('color-scheme');
+    document.documentElement.style.removeProperty('background-color');
+    document.documentElement.style.removeProperty('--kani-sb');
+    document.documentElement.style.removeProperty('--kani-sb-on');
+    document.documentElement.style.removeProperty('--kani-sb-held');
+  } catch {}
   if (!K) return true;
   K.off = true;
   if (K.far) K.far.clear();

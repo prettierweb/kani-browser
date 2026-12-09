@@ -107,7 +107,18 @@ function controls() {
     const it = { n: id, kind: k, name: name(e), where: r.bottom < 0 ? 'above' : r.top > innerHeight ? 'below' : '' };
     if (k === 'checkbox' || k === 'radio') it.checked = !!e.checked;
     else if (e.getAttribute('aria-checked')) it.checked = e.getAttribute('aria-checked') === 'true';
-    if (k === 'text field' || k === 'big text field') it.value = tidy(e.isContentEditable ? e.innerText : e.value).slice(0, 80);
+    if (k === 'text field' || k === 'big text field' || k === 'choice field') {
+      let val = tidy(e.isContentEditable ? e.innerText : e.value);
+      if (!val && (k === 'choice field' || e.getAttribute('role') === 'combobox' || e.closest('.select__control, [class*="select__control"]'))) {
+        const box = e.closest('.select__control, [class*="select__control"], [role="combobox"]') || e.parentElement;
+        if (box) {
+          const sv = box.querySelector('.select__single-value, [class*="single-value" i], [class*="singleValue" i], [class*="multi-value" i], [class*="multiValue" i]');
+          if (sv) val = tidy(sv.innerText || sv.textContent);
+          else if (box.querySelector('button[aria-label*="Clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]')) val = '(selected)';
+        }
+      }
+      it.value = val.slice(0, 80);
+    }
     if (k === 'choice') {
       it.value = tidy(e.selectedOptions[0] ? e.selectedOptions[0].text : '');
       it.options = [...e.options].slice(0, 15).map((o) => tidy(o.text)).filter(Boolean);
@@ -116,6 +127,17 @@ function controls() {
     if (k === 'file field') it.value = e.files && e.files[0] ? e.files[0].name : '';
     if (e.getAttribute('aria-expanded')) it.open = e.getAttribute('aria-expanded') === 'true';
     if (e.required || e.getAttribute('aria-required') === 'true') it.required = true;
+    if (k === 'checkbox' || k === 'radio') {
+      const grp = e.closest('fieldset, [role="group"], [role="radiogroup"], [class*="field" i]');
+      if (grp) {
+        const lbl = grp.querySelector('legend, label, [class*="label" i], h3, h4, p');
+        const gt = lbl && !lbl.contains(e) ? tidy(lbl.innerText || lbl.textContent).slice(0, 90) : '';
+        if (gt) {
+          it.group = gt;
+          if (/\*\s*$/.test(gt)) it.required = true;
+        }
+      }
+    }
     return it;
   });
   window.__kaniSeq = seq;
@@ -211,23 +233,30 @@ function locate(n) {
 // press. It fades when Claude has been still a while. Esc on the page stops Claude (window.__kaniStop).
 function cursor(x, y, from, press, look, say) {
   let c = window.__kaniCur;
+  const col = (look && look.c && look.c.trim()) || '#e8590c';
+  const tagName = String((look && look.tag) || 'Claude').replace(/[<>]/g, '').slice(0, 24);
+  if (c && c.host.isConnected && (c.col !== col || c.tagName !== tagName)) {
+    c.host.remove();
+    c = null;
+  }
   if (!c || !c.host.isConnected) {
     const host = document.createElement('kani-cursor');
     host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647';
     const root = host.attachShadow({ mode: 'closed' });
-    const col = (look && look.c && look.c.trim()) || '#e8590c';
     const ink = (look && look.a && look.a.trim()) || '#fff';
     root.innerHTML = `<style>
 .c{position:fixed;left:0;top:0;transition:transform .5s cubic-bezier(.3,.7,.2,1),opacity .4s;will-change:transform;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}
 .c.fade{opacity:0}
-.tag{position:absolute;left:18px;top:20px;background:${col};color:${ink};font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:5px;white-space:nowrap}
+.tag{position:absolute;left:18px;top:20px;background:${col};color:${ink};font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:5px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+.spin{width:9px;height:9px;border-radius:50%;border:1.8px solid ${ink};border-top-color:transparent;animation:sp .75s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
 .p{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid ${col};border-radius:50%;animation:p .5s ease-out forwards}
 @keyframes p{from{transform:scale(.4);opacity:1}to{transform:scale(1.6);opacity:0}}
 .s{position:fixed;right:16px;bottom:16px;pointer-events:auto;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-radius:9px;background:${col};color:${ink};font:600 12px/1 system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.3);transition:opacity .4s}
 .s button{all:unset;cursor:pointer;padding:6px 10px;border-radius:6px;background:${ink};color:${col};font:650 12px/1 system-ui,sans-serif}
 .s.fade{opacity:0;pointer-events:none}
-</style><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 1.5 2 19.5 7 15 10.5 22.5 14 21 10.6 13.6 17.5 13.2Z" fill="${col}" stroke="${ink}" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag">Claude</span></div>
-<div class="s"><span>Claude is working here</span><button title="Stops Claude everywhere in Kani. So does Pause, from any app.">Stop</button></div>`;
+</style><div class="c"><svg width="22" height="24" viewBox="0 0 22 24"><path d="M2 1.5 2 19.5 7 15 10.5 22.5 14 21 10.6 13.6 17.5 13.2Z" fill="${col}" stroke="${ink}" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="tag"><i class="spin"></i><b>${tagName}</b></span></div>
+<div class="s"><span>${tagName} is working here</span><button title="Stops Claude everywhere in Kani. So does Pause, from any app.">Stop</button></div>`;
     const el = root.querySelector('.c');
     el.style.transition = 'none';
     el.style.transform = `translate(${from ? from.x : innerWidth / 2}px, ${from ? from.y : innerHeight / 2}px)`;
@@ -248,18 +277,23 @@ function cursor(x, y, from, press, look, say) {
     document.documentElement.append(host);
     el.getBoundingClientRect();
     el.style.transition = '';
-    c = window.__kaniCur = { host, root, el, pill, x: from ? from.x : innerWidth / 2, y: from ? from.y : innerHeight / 2, fade: 0 };
+    c = window.__kaniCur = { host, root, el, pill, col, tagName, x: from ? from.x : innerWidth / 2, y: from ? from.y : innerHeight / 2, fade: 0 };
   }
   c.el.classList.remove('fade');
   c.pill.classList.remove('fade');
-  c.el.querySelector('.tag').textContent = 'Agent';
+  const tagB = c.el.querySelector('.tag b');
+  if (tagB) tagB.textContent = tagName;
   if (say) c.pill.querySelector('span').textContent = say;
   const far = Math.hypot(x - c.x, y - c.y);
   c.el.style.transform = `translate(${x}px, ${y}px)`;
   c.x = x;
   c.y = y;
   clearTimeout(c.fade);
-  c.fade = setTimeout(() => (c.el.classList.add('fade'), c.pill.classList.add('fade')), 8000);
+  clearTimeout(c.think);
+  c.think = setTimeout(() => {
+    if (c.pill && c.pill.isConnected) c.pill.querySelector('span').textContent = tagName + ' is thinking…';
+  }, 1600);
+  c.fade = setTimeout(() => (c.el.classList.add('fade'), c.pill.classList.add('fade')), 30000);
   return new Promise((ok) =>
     setTimeout(() => {
       if (press) {

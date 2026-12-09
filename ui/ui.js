@@ -1701,9 +1701,9 @@ async function tabDragMove(e) {
   if (!d.on) {
     if (!below || Math.abs(vert ? e.clientX - d.x : e.clientY - d.y) < 12 || !active() || active().pin) return;
     clearTimeout(d.springT);
-    // an empty new tab has no page to tile
+    // allow tiling fresh New Tabs (+) right alongside existing tabs too
     const me = S.tabs.find((t) => t.id === d.id);
-    if (!me || !me.url) return;
+    if (!me) return;
     d.on = true;
     if (ui === 'bar') await closeUi(true);
     if (tabDrag !== d) return;
@@ -5217,11 +5217,26 @@ let aiDoneTimer = 0;
 function claudeGlow() {
   const b = $('#b-claude');
   if (!b || !S) return;
-  const on = talking || tasksAll().some(working) || hands.some((x) => x.live);
+  const liveHands = hands.filter((x) => x.live);
+  const on = talking || tasksAll().some(working) || liveHands.length > 0;
   const armed = !!(S && S.aiWin);
+  const cols = [...new Set(liveHands.map((x) => x.color).filter(Boolean))];
   b.classList.toggle('glow', on);
   b.classList.toggle('busy', on);
   b.classList.toggle('armed', armed && !on);
+  b.classList.toggle('multi', on && cols.length > 1);
+  if (on && cols.length === 1) {
+    b.style.setProperty('--ai-col', cols[0]);
+  } else {
+    b.style.removeProperty('--ai-col');
+  }
+  if (on && cols.length > 1) {
+    const step = 360 / cols.length;
+    const stops = cols.map((c, i) => `${c} ${Math.round(i * step)}deg ${Math.round((i + 1) * step - 12)}deg, transparent ${Math.round((i + 1) * step - 12)}deg ${Math.round((i + 1) * step)}deg`).join(', ');
+    b.style.setProperty('--ai-conic', `conic-gradient(${stops})`);
+  } else {
+    b.style.removeProperty('--ai-conic');
+  }
   if (on) {
     aiWasBusy = true;
     clearTimeout(aiDoneTimer);
@@ -5232,8 +5247,9 @@ function claudeGlow() {
     clearTimeout(aiDoneTimer);
     aiDoneTimer = setTimeout(() => b.classList.remove('done'), 6500);
   }
+  const names = [...new Set(liveHands.map((x) => x.agentLabel).filter(Boolean))];
   b.title = on
-    ? 'AI is working. Click for tasks or to stop'
+    ? (names.length ? names.join(', ') + ' working.' : 'AI is working.') + ' Click for tasks or to stop'
     : armed
       ? 'AI agent active in this window (auto-allow on). Waiting for T3 instructions'
       : 'AI: click for menu, right-click to activate agent in this window';
@@ -8061,6 +8077,21 @@ api.on('cmd', (name, a) => {
     chatask: () => claudeAsk(a || ''),
     chatpick: () => claudePick(a || {}),
     chatpop: () => claudePop(a),
+    'ai-prompt': () => {
+      const box = $('#ai-prompt');
+      if (!box) return;
+      const pick = (choice) => {
+        box.hidden = true;
+        api.send('ai:prompt-reply', choice);
+      };
+      box.replaceChildren(
+        h('span', { class: 'aip-msg' }, `${(a && a.client) || 'AI agent'} wants to open a tab`),
+        h('button', { class: 'opt sel', onclick: () => pick('ai') }, 'Open AI Workspace'),
+        h('button', { class: 'opt', onclick: () => pick('here') }, 'Use this window'),
+        h('button', { class: 'opt quiet', title: 'Cancel', onclick: () => pick('cancel') }, '×'),
+      );
+      box.hidden = false;
+    },
     look: () => openLook('look'),
     extensions: () => {
       setCat = 'extensions';

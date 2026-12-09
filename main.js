@@ -2403,6 +2403,24 @@ let aiWindow = null;
 function getAiWindow() {
   return aiWindow && wins.has(aiWindow) && !aiWindow.win.isDestroyed() ? aiWindow : (aiWindow = null);
 }
+let aiPromptWait = null;
+function askAiWorkspace(client, url) {
+  if (getAiWindow()) return Promise.resolve('ai');
+  if (aiPromptWait) return aiPromptWait.promise;
+  const w = [...wins].find((x) => !x.win.isDestroyed() && x.win.isFocused()) || here;
+  if (!w || w.win.isDestroyed()) return Promise.resolve('here');
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  const timer = setTimeout(() => {
+    if (aiPromptWait && aiPromptWait.resolve === resolve) {
+      aiPromptWait = null;
+      resolve('here');
+    }
+  }, 45000);
+  aiPromptWait = { resolve, timer, promise };
+  w.win.webContents.send('cmd', 'ai-prompt', { client: String(client || 'AI agent'), url: String(url || '').slice(0, 120) });
+  return promise;
+}
 function push() {
   if (holdPush) return;
   each(() => win.webContents.send('state', snapshot()));
@@ -3631,8 +3649,8 @@ function gather(g) {
 function splitTile(id, target, side) {
   const a = tabs.get(target);
   const b = tabs.get(id);
-  if (!a || !b || a === b || !b.url || (!a.url && side !== 'center')) return;
-  if (a.pin || b.pin) return push(); // Essentials are not tiled
+  if (!a || !b || a === b) return;
+  if (a.pin || b.pin || a.app || b.app) return push(); // Essentials and app panels are not tiled
   if (side === 'center') {
     if (b.group && b.group === a.group) trees.set(a.group, swapLeaf(treeOf(a.group), id, target));
     else if (a.group) {
@@ -4797,7 +4815,16 @@ async function retint() {
     do {
       retintAgain = false;
       const pal = lookPal();
-      await Promise.all([...tabs.values()].filter((t) => !t.lazy && !t.app && lookOf(t.url) === 'tint').map((t) => (viewGround(t, 'tint'), inTime(sitelook.apply(t.view.webContents, 'tint', pal)))));
+      const all = [...tabs.values()].filter((t) => !t.lazy && !t.app && !t.view.webContents.isDestroyed() && lookOf(t.url) === 'tint');
+      const vis = all.filter((t) => t.view.getVisible());
+      const bg = all.filter((t) => !t.view.getVisible());
+      // Paint all visible/tiled tabs first so rapid theme rolls stay in lockstep across every visible pane.
+      await Promise.all(vis.map((t) => (viewGround(t, 'tint'), inTime(sitelook.apply(t.view.webContents, 'tint', pal), 800))));
+      // Update hidden background tabs without blocking the next visible roll.
+      for (const t of bg) {
+        viewGround(t, 'tint');
+        sitelook.apply(t.view.webContents, 'tint', pal).catch(() => {});
+      }
     } while (retintAgain);
   } finally {
     retinting = false;
@@ -5749,13 +5776,15 @@ function setupIpc() {
       peekHide();
       for (const t of tabs.values()) if (t.view && !t.view.webContents.isDestroyed()) sendPeekConfig(t.view.webContents);
     }
+    const lookChanged = !!(patch && ['pair', 'custom', 'rolls', 'hue', 'swap', 'strength', 'gradient', 'siteAccent', 'see', 'material'].some((k) => k in patch));
+    if (lookChanged) uiLook = null;
     applyLook();
     if (patch && patch.siteAccent) for (const t of tabs.values()) tintTab(t);
     if (patch && 'siteLook' in patch && settings.looks) {
       for (const [h, v] of Object.entries(settings.looks)) if (v === 'tint' || v === 'off') delete settings.looks[h];
     }
     if (patch && ('material' in patch || 'siteLook' in patch)) for (const host of new Set([...tabs.values()].filter((t) => !t.lazy && !t.app).map((t) => hostOf(t.url)))) showLook(host, lookOf('https://' + host + '/'));
-    if (patch && ['pair', 'custom', 'rolls', 'hue', 'swap', 'strength', 'gradient', 'siteAccent', 'see', 'material'].some((k) => k in patch)) retint();
+    if (lookChanged) retint();
     push();
   });
   on('marks:toggle', () => markKey());
@@ -6268,6 +6297,13 @@ function setupIpc() {
   // The Claude panel (chat.js): what Sean writes goes to Claude, what Claude says goes back to the window he wrote in.
   // the Stop on the Claude task pill (ui.js taskDraw): the same as Pause
   on('claude:halt', () => claudeHalt());
+  on('ai:prompt-reply', (choice) => {
+    if (!aiPromptWait) return;
+    const { resolve, timer } = aiPromptWait;
+    aiPromptWait = null;
+    clearTimeout(timer);
+    resolve(choice);
+  });
   on('ai:window', (op) => {
     if (op === 'open') {
       const cur = getAiWindow();
@@ -8488,10 +8524,27 @@ function claudeHooks() {
     },
     // open: an address or words to search, in the tab he is on (or a new tab); gives the tab id it landed in
     // group: the task's key (Kani puts it in the task); its tabs sit together, in the task's own window when it has one
-    open: (text, inNew, group) => {
-      const aiW = getAiWindow();
+    open: async (text, inNew, group, client) => {
+      let aiW = getAiWindow();
       const g = group ? taskGroup(group) : null;
       if (g && g.mode === 'window' && (!g.w || g.w.win.isDestroyed())) g.w = taskWindow();
+      if (!aiW && !(g && g.w && !g.w.win.isDestroyed())) {
+        const choice = await askAiWorkspace(client, text);
+        if (choice === 'cancel') return null;
+        if (choice === 'ai') {
+          const w = newWindow(false);
+          aiWindow = w;
+          aiW = w;
+          each((x) => { enter(x); push(); });
+        } else if (choice === 'here') {
+          const fw = [...wins].find((x) => !x.win.isDestroyed() && x.win.isFocused()) || here;
+          if (fw) {
+            aiWindow = fw;
+            aiW = fw;
+            each((x) => { enter(x); push(); });
+          }
+        }
+      }
       const w = g && g.w && !g.w.win.isDestroyed() ? g.w : aiW || focused();
       if (!w) return null;
       enter(w);
@@ -8508,6 +8561,10 @@ function claudeHooks() {
         const id = createTab(url, { activate: false, at: last >= 0 ? last + 1 : order.length });
         tabs.get(id).claude = true;
         if (g) tabs.get(id).task = g.key;
+        // In the AI Workspace window, auto-tile a second agent's tab beside the visible one so you can watch both work.
+        if (w === aiW && cur && !cur.app && cur.url && shownIds().length < 2) {
+          splitTile(id, activeId, 'right');
+        }
         push();
         return id;
       }
