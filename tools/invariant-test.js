@@ -260,6 +260,11 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
   else bad('main.js: default pipMode', "expected pipMode: 'native' in DEFAULTS");
   if (!/addEventListener\(\s*'wheel'[\s\S]{0,900}passive:\s*false/.test(tabPreload)) ok('tab-preload.js: no unconditional non-passive wheel listener (preserves GPU compositor scrolling)');
   else bad('tab-preload.js: unconditional passive:false wheel listener', 'disables GPU compositor scrolling on every page');
+  const sitelookSrc = fs.readFileSync(path.join(ROOT, 'sitelook.js'), 'utf8');
+  if (sitelookSrc.includes('if (K.off || K.busy) return;') && sitelookSrc.includes('if (K.unwatch) K.unwatch();')) ok('sitelook.js: undo() unwatches listeners and later() checks K.off (no zombie tint resurrection)');
+  else bad('sitelook.js: zombie tint guard', 'missing K.off guard in later() or K.unwatch() in undo()');
+  if (mainSrc.includes('l.rev !== lookRev') && mainSrc.includes('clearTimeout(glassTimer);')) ok('main.js: ui:look gated by lookRev and Clear exit cancels pending glass reads');
+  else bad('main.js: lookRev / glassTimer guard', 'missing lookRev gate or clearTimeout(glassTimer) on Clear exit');
 }
 
 console.log(`\nInvariant suite: ${pass} passed, ${fail} failed.`);

@@ -49,10 +49,10 @@ if (process.platform === 'linux') {
 } else {
   app.commandLine.appendSwitch('enable-features', 'FluentOverlayScrollbar,FluentScrollbar');
 }
-// Performance: HTTP/3 (QUIC), GPU rasterization, zero-copy uploads, and parallel downloads.
+// Performance: HTTP/3 (QUIC), GPU rasterization, and parallel downloads.
+// Note: do NOT force --enable-zero-copy on Windows (unsupported on D3D11/ANGLE and deadlocks scroll compositing on WebGL/Canvas pages like claude.ai/explore).
 app.commandLine.appendSwitch('enable-quic');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('enable-parallel-downloading');
 // Enable native middle-mouse-button joystick autoscroll on all platforms (disabled by default on Linux Chromium).
 app.commandLine.appendSwitch('enable-blink-features', 'MiddleClickAutoscroll');
@@ -1117,10 +1117,27 @@ function mailStyle(orig) {
     + `a[href],a[href] *{color:${c} !important;text-decoration:underline !important;text-underline-offset:2px}}`
     + `::selection{background:${c};color:${a}}::-webkit-scrollbar-thumb{background:${line};border-radius:99px}` + base;
 }
+// Strip 1x1 / 0x0 open-tracking pixels and known email tracker URLs so real images can auto-load without leaking opens.
+const MAIL_TRACKER_URL = /(\/wf\/open|\/track\/open|\/o\/eJ|\/beacon\/|open\.gif|pixel\.gif|t\.gif|mailtrack\.io|sendgrid\.net\/wf\/open|mandrillapp\.com\/track\/open|postmarkapp\.com\/open|list-manage\.com\/track\/open|hubspotlinks|mailgun\.org\/o\/|klaviyo\.com\/tr\/|brevo\.com\/tr\/)/i;
+const mailStripTrackers = (html) =>
+  String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const srcM = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const src = (srcM && (srcM[1] || srcM[2] || srcM[3])) || '';
+    if (MAIL_TRACKER_URL.test(src)) return '';
+    const wM = /\bwidth\s*=\s*["']?(\d+(?:\.\d+)?)/i.exec(tag);
+    const hM = /\bheight\s*=\s*["']?(\d+(?:\.\d+)?)/i.exec(tag);
+    if (wM && hM && Number(wM[1]) <= 1 && Number(hM[1]) <= 1) return '';
+    const stM = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const st = (stM && (stM[1] || stM[2])) || '';
+    if (/(?:^|;)\s*display\s*:\s*none/i.test(st)) return '';
+    if (/(?:^|;)\s*width\s*:\s*[01](?:px)?\b/i.test(st) && /(?:^|;)\s*height\s*:\s*[01](?:px)?\b/i.test(st)) return '';
+    return tag;
+  });
 function serveMail(req) {
   const u = new URL(req.url);
-  const html = mailPages.get(u.pathname.slice(1));
-  if (html == null) return new Response('Gone', { status: 404 });
+  const raw = mailPages.get(u.pathname.slice(1));
+  if (raw == null) return new Response('Gone', { status: 404 });
+  const html = mailStripTrackers(raw);
   const img = u.searchParams.get('img') === '1';
   const orig = u.searchParams.get('v') === 'orig';
   const page = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>${mailStyle(orig)}</style>` + (orig ? html : mailCalm(html));
@@ -2330,6 +2347,7 @@ function snapshot() {
     private: !!(here && here.private),
     aiWin: !!(here && here === getAiWindow()),
     hasAiWin: !!getAiWindow(),
+    lookRev,
     // Unpackaged (a dev run or a screenshot): the AI wizard stays out of the way and opens only from Settings.
     dev: !app.isPackaged,
     settings,
@@ -2565,6 +2583,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
 
   const wc = view.webContents;
   const wcId = wc.id;
+  wc.debugger.on('detach', () => { t.toldDark = false; });
   wc.once('destroyed', () => (shield.gone(wcId), tabs.get(id) === t && (enter(t.w), closeTab(id))));
   fitUA(wc);
   if (ytHost(hostOf(url))) wc.setUserAgent(HONEST_UA);
@@ -2584,6 +2603,8 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
     wc.executeJavaScript("document.querySelectorAll('video,audio').forEach(m=>{if(!m.paused){m.dataset.__khold='1';m.pause();}})").catch(() => {});
   });
   on('did-navigate', () => {
+    t.toldDark = false;
+    t.appliedLook = '';
     // each site comes back at the size you last gave it
     const z = (settings.zooms || {})[hostOf(wc.getURL())] || 0;
     if (wc.getZoomLevel() !== z) wc.setZoomLevel(z);
@@ -4654,24 +4675,30 @@ async function readGlassOnce() {
   const gen = glassGen;
   if (settings.material !== 'clear' || process.platform !== 'win32' || (SHOT && !ONSCREEN)) return;
   if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized() || !(win.isFocused() || SHOT)) return;
-  const t = tabs.get(activeId);
-  if (t && !t.app && lookOf(t.url) !== 'tint') return; // an untinted page is its own white, not the glass
+  const visIds = shownIds();
+  const anyTinted = visIds.some((id) => {
+    const s = tabs.get(id);
+    return s && !s.app && lookOf(s.url) === 'tint';
+  });
+  const activeTab = tabs.get(activeId);
+  if (activeTab && !activeTab.app && !anyTinted) return; // untinted page(s): their own white, not the glass
   const k = 4;
   const wb = win.getContentBounds();
   // where the pages' bars are now: they are our own paint, not the glass
   const bars = [];
   let top = 90; // where pages begin, below Kani's own bar
-  for (const id of shownIds()) {
+  for (const id of visIds) {
     const s = tabs.get(id);
     if (!s || s.lazy || s.app || s.view.webContents.isDestroyed() || lookOf(s.url) !== 'tint') continue;
     const vb = s.view.getBounds();
     top = Math.min(top, Math.max(0, vb.y));
     const z = s.view.webContents.getZoomFactor() || 1;
     const list = await inTime(sitelook.bars(s.view.webContents), 800);
+    if (gen !== glassGen || settings.material !== 'clear') return;
     for (const r of list || []) bars.push([vb.x + r[0] * z, vb.y + r[1] * z, r[2] * z, r[3] * z]);
   }
   const shot = await readScreen(wb, k);
-  if (!shot || !win || win.isDestroyed()) return;
+  if (!shot || !win || win.isDestroyed() || gen !== glassGen || settings.material !== 'clear') return;
   const { w: bw, h: bh, px, fx, fy, ox, oy } = shot; // ox, oy: the window's corner in the copy (RGBA)
   const x0 = Math.max(0, Math.ceil(ox) + 1);
   const x1 = Math.min(bw, Math.floor(ox + wb.width * fx) - 1);
@@ -4770,7 +4797,7 @@ async function readGlassOnce() {
     for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) if (!grid[gy * GW + gx]) next[gy * GW + gx] = around(grid, gx, gy);
     next.forEach((v, i) => (grid[i] = v));
   }
-  if (grid.includes(null) || gen !== glassGen) return;
+  if (grid.includes(null) || gen !== glassGen || settings.material !== 'clear') return;
   const flat = [];
   for (const v of grid) flat.push(Math.round(v[0]), Math.round(v[1]), Math.round(v[2]));
   const same = glassMap && flat.every((v, i) => Math.abs(v - glassMap.px[i]) < 3);
@@ -4806,24 +4833,50 @@ const shownTones = () => {
 const inTime = (p, ms = 3000) => Promise.race([p, new Promise((r) => setTimeout(() => r(false), ms))]);
 // Tinted pages take a new look: one pass at a time, and only the latest colours, so dragging a slider never
 // queues up dozens of whole-page repaints (X lagged seconds behind and flashed).
+let lookRev = 0;
+let tintSeq = 0;
 let retinting = false;
 let retintAgain = false;
+async function syncTabLook(t, look, pal, ms = 1200) {
+  if (!t || t.lazy || t.app || t.view.webContents.isDestroyed()) return;
+  const wc = t.view.webContents;
+  const gen = (t.lookGen = (t.lookGen || 0) + 1);
+  if (look === 'off') {
+    try { wc.send('page:untint'); } catch {}
+    await inTime(sitelook.clear(wc), ms);
+    if (t.lookGen !== gen || wc.isDestroyed()) return;
+    t.appliedLook = 'off';
+    viewGround(t, 'off');
+    return;
+  }
+  viewGround(t, look);
+  if (t.appliedLook && t.appliedLook !== look) {
+    await inTime(sitelook.clear(wc), ms);
+    if (t.lookGen !== gen || wc.isDestroyed()) return;
+  }
+  await inTime(sitelook.apply(wc, look, pal), ms);
+  if (t.lookGen !== gen || wc.isDestroyed()) return;
+  t.appliedLook = look;
+  if (look === 'tint' && settings.material === 'clear') pushGlass(t);
+}
 async function retint() {
   if (retinting) return (retintAgain = true);
   retinting = true;
   try {
     do {
       retintAgain = false;
-      const pal = lookPal();
+      const pal = { ...lookPal(), seq: ++tintSeq };
+      const shownSet = new Set(each(() => shownIds()).flat());
       const all = [...tabs.values()].filter((t) => !t.lazy && !t.app && !t.view.webContents.isDestroyed() && lookOf(t.url) === 'tint');
-      const vis = all.filter((t) => t.view.getVisible());
-      const bg = all.filter((t) => !t.view.getVisible());
+      const vis = all.filter((t) => t.view.getVisible() || shownSet.has([...tabs].find(([, x]) => x === t)?.[0]));
+      const visSet = new Set(vis);
+      const bg = all.filter((t) => !visSet.has(t));
       // Paint all visible/tiled tabs first so rapid theme rolls stay in lockstep across every visible pane.
-      await Promise.all(vis.map((t) => (viewGround(t, 'tint'), inTime(sitelook.apply(t.view.webContents, 'tint', pal), 800))));
+      await Promise.all(vis.map((t) => (lookOf(t.url) === 'tint' ? syncTabLook(t, 'tint', pal, 1000) : null)));
       // Update hidden background tabs without blocking the next visible roll.
       for (const t of bg) {
-        viewGround(t, 'tint');
-        sitelook.apply(t.view.webContents, 'tint', pal).catch(() => {});
+        if (lookOf(t.url) !== 'tint') continue;
+        syncTabLook(t, 'tint', pal, 1500).catch(() => {});
       }
     } while (retintAgain);
   } finally {
@@ -4843,32 +4896,32 @@ function viewGround(t, look) {
 // tools), so Kani's window can still follow the look. Other pages are told what the window is.
 function tellDark(t, on) {
   const d = t.view.webContents.debugger;
-  if (!!t.toldDark === on && (!on || d.isAttached())) return;
+  if (!on) {
+    t.toldDark = false;
+    if (d.isAttached()) d.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+    return;
+  }
+  if (t.toldDark && d.isAttached()) return;
   try {
     if (!d.isAttached()) d.attach('1.3');
   } catch {
     return;
   }
-  t.toldDark = on;
-  d.sendCommand('Emulation.setEmulatedMedia', { features: on ? [{ name: 'prefers-color-scheme', value: 'dark' }] : [] }).catch(() => {});
+  t.toldDark = true;
+  d.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }).catch(() => {});
 }
 function lookOn(wc) {
+  const t = [...tabs.values()].find((x) => x.view.webContents === wc);
   const look = lookOf(wc.getURL());
-  viewGround([...tabs.values()].find((x) => x.view.webContents === wc), look);
-  if (look !== 'off') sitelook.apply(wc, look, lookPal());
-  if (look === 'tint') pushGlass([...tabs.values()].find((x) => x.view.webContents === wc));
+  if (t) syncTabLook(t, look, { ...lookPal(), seq: ++tintSeq });
   if (look === 'tint') readGlass(1500); // the page is new: look at the glass again once it has drawn
 }
-// Off reloads the page as its makers drew it; tint and reader go straight onto it.
+// Off restores the page as its makers drew it; tint and reader go straight onto it.
 // Shows one look on every open tab of a site without saving it (the menu's preview, and the real change).
 async function showLook(host, look) {
-  for (const t of tabs.values()) {
-    if (hostOf(t.url) !== host || t.lazy || t.app) continue;
-    const wc = t.view.webContents;
-    await sitelook.clear(wc);
-    viewGround(t, look);
-    if (look !== 'off') await sitelook.apply(wc, look, lookPal());
-  }
+  const pal = { ...lookPal(), seq: ++tintSeq };
+  const list = [...tabs.values()].filter((t) => hostOf(t.url) === host && !t.lazy && !t.app && !t.view.webContents.isDestroyed());
+  await Promise.all(list.map((t) => syncTabLook(t, look, pal)));
 }
 // A look picked for one site stays that site's own until it is put back on the default: look null follows Websites
 // in Look again. (It used to drop the site's own setting whenever it matched the default, so the same click
@@ -4984,13 +5037,23 @@ function applyLook() {
   // Clear: Windows blurs whatever is behind the window and that is the ground; the window paints nothing of its own.
   const clear = settings.material === 'clear' && process.platform === 'win32' && (!SHOT || ONSCREEN);
   each(() => {
-    if (process.platform === 'win32' && win.__clear !== clear) win.setBackgroundMaterial((win.__clear = clear) ? 'acrylic' : 'none');
-    win.setBackgroundColor(clear ? '#00000000' : a);
+    if (process.platform === 'win32' && win.__clear !== clear) {
+      try {
+        if (clear) win.setBackgroundColor('#00000000');
+        win.setBackgroundMaterial((win.__clear = clear) ? 'acrylic' : 'none');
+      } catch {}
+    }
+    try { win.setBackgroundColor(clear ? '#00000000' : a); } catch {}
   });
   // Kani's menus are panes of the same glass in Clear
   menu.setGlass(clear);
   if (clear) readGlass(700);
-  else (glass = glassMap = null), tellTone();
+  else {
+    clearTimeout(glassTimer);
+    glassGen++;
+    glass = glassMap = null;
+    tellTone();
+  }
 }
 
 /* ---------- window ---------- */
@@ -5753,13 +5816,6 @@ function setupIpc() {
     }
     for (const k of Object.keys(DEFAULTS)) if (patch && k in patch) settings[k] = patch[k];
     if (patch && ('aiProvider' in patch || 'aiModel' in patch)) ai.set({ provider: settings.aiProvider, model: settings.aiModel });
-    // Websites picked in Look always shows on the page in front: a look once set for that site alone (the palette
-    // button) would otherwise win without a word, and the click would seem to do nothing. Other sites keep theirs.
-    if (patch && 'siteLook' in patch && !('looks' in patch)) {
-      const looks = { ...(settings.looks || {}) };
-      for (const id of shownIds()) delete looks[hostOf((tabs.get(id) || {}).url || '')];
-      settings.looks = looks;
-    }
     if (patch && 'workspaces' in patch) settings.workspaces = wsList();
     if (patch && 'compactMode' in patch) edgeWatch();
     // Back to Chromium's own window: anything floating inside Kani goes back into its page first.
@@ -5776,15 +5832,27 @@ function setupIpc() {
       peekHide();
       for (const t of tabs.values()) if (t.view && !t.view.webContents.isDestroyed()) sendPeekConfig(t.view.webContents);
     }
-    const lookChanged = !!(patch && ['pair', 'custom', 'rolls', 'hue', 'swap', 'strength', 'gradient', 'siteAccent', 'see', 'material'].some((k) => k in patch));
-    if (lookChanged) uiLook = null;
-    applyLook();
-    if (patch && patch.siteAccent) for (const t of tabs.values()) tintTab(t);
-    if (patch && 'siteLook' in patch && settings.looks) {
-      for (const [h, v] of Object.entries(settings.looks)) if (v === 'tint' || v === 'off') delete settings.looks[h];
+    const lookChanged = !!(patch && ['pair', 'custom', 'rolls', 'hue', 'swap', 'strength', 'gradient', 'siteAccent', 'material'].some((k) => k in patch));
+    const modeChanged = !!(patch && ('material' in patch || 'siteLook' in patch));
+    if (lookChanged) {
+      lookRev++;
+      uiLook = null;
     }
-    if (patch && ('material' in patch || 'siteLook' in patch)) for (const host of new Set([...tabs.values()].filter((t) => !t.lazy && !t.app).map((t) => hostOf(t.url)))) showLook(host, lookOf('https://' + host + '/'));
-    if (lookChanged) retint();
+    if (patch && 'siteLook' in patch && settings.looks) {
+      const nextLooks = { ...settings.looks };
+      for (const [h, v] of Object.entries(nextLooks)) if (v === 'tint' || v === 'off') delete nextLooks[h];
+      settings.looks = nextLooks;
+    }
+    if (lookChanged || modeChanged) applyLook();
+    else if (patch && 'see' in patch && settings.material === 'clear') readGlass(300);
+    if (patch && patch.siteAccent) for (const t of tabs.values()) tintTab(t);
+    if (modeChanged) {
+      const pal = { ...lookPal(), seq: ++tintSeq };
+      for (const t of tabs.values()) {
+        if (t.lazy || t.app || t.view.webContents.isDestroyed() || !isWeb(t.url)) continue;
+        syncTabLook(t, lookOf(t.url), pal).catch(() => {});
+      }
+    } else if (lookChanged) retint();
     push();
   });
   on('marks:toggle', () => markKey());
@@ -5806,6 +5874,7 @@ function setupIpc() {
     menu.popup(win, markItems(t, true), ok ? { at: { x: Math.round(at.x), y: Math.round(at.y) } } : {});
   });
   on('ui:look', (l) => {
+    if (l && typeof l.rev === 'number' && l.rev !== lookRev) return;
     menu.setLook(l);
     const was = uiLook && JSON.stringify(uiLook.tones);
     uiLook = l;

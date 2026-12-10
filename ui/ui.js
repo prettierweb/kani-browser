@@ -153,12 +153,19 @@ const curPal = () => {
   return c && c.a && c.b ? c : PAIRS[S.settings.pair] || PAIRS[0];
 };
 // Roll: a new look worked out in ui/roll.js. The last eight stay in Look as "Rolled".
-function rollLook() {
-  const p = Roll.roll(S.settings.rollTones);
+function rollLook(wantTones) {
+  padLive = null;
+  const rt = typeof wantTones === 'number' ? wantTones : S.settings.rollTones;
+  const p = Roll.roll(rt);
   Sound.play('look', p.name.length);
   // Kept here at once too, so two quick presses do not lose the first roll.
   S.settings.rolls = [p, ...(S.settings.rolls || [])].slice(0, 8);
-  api.send('settings:set', { custom: p, rolls: S.settings.rolls, hue: 0, swap: false });
+  const patch = { custom: p, rolls: S.settings.rolls, hue: 0, swap: false };
+  if (typeof wantTones === 'number') {
+    S.settings.rollTones = wantTones;
+    patch.rollTones = wantTones;
+  }
+  api.send('settings:set', patch);
 }
 // Whether a colour is light, read off a one-pixel canvas so any CSS colour works.
 const lightColour = (css) => {
@@ -174,13 +181,27 @@ const swapped = () => {
   const night = S.settings.material === 'planet' || S.settings.material === 'wild';
   return (night && lightColour(curPal().a)) !== !!S.settings.swap;
 };
+let lastLookSent = '';
+let lastLookSnap = '';
+let snapRaf1 = 0;
+let snapRaf2 = 0;
+function effectiveSiteLook(s = S.settings) {
+  return s.siteLook || (s.material === 'planet' || s.material === 'clear' ? 'tint' : 'off');
+}
 function applyLook() {
   const { hue } = S.settings;
-  if (onLook) onLook();
-  document.documentElement.classList.add('theme-snap');
-  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('theme-snap')));
   const p = curPal();
   const swap = swapped();
+  const snapKey = JSON.stringify([p.a, p.b, p.c, p.d, p.e, swap, hue, S.settings.strength, S.settings.material, S.settings.see, S.settings.siteAccent && (active() || {}).tint]);
+  if (snapKey !== lastLookSnap) {
+    lastLookSnap = snapKey;
+    cancelAnimationFrame(snapRaf1);
+    cancelAnimationFrame(snapRaf2);
+    document.documentElement.classList.add('theme-snap');
+    snapRaf1 = requestAnimationFrame(() => {
+      snapRaf2 = requestAnimationFrame(() => document.documentElement.classList.remove('theme-snap'));
+    });
+  }
   const shift = (c) => (hue ? `oklch(from ${c} l c calc(h + ${hue}))` : c);
   // Strength turns the ground colour down towards grey and leaves the ink and accent alone.
   const k = Math.max(0, Math.min(100, S.settings.strength ?? 100)) / 100;
@@ -227,9 +248,15 @@ function applyLook() {
   // Read from the colours just set, not var(--a): the colours fade over half a second, and var() gave the start of
   // the fade, so pages, menus and the planet always got the look before last (Swap seemed to do nothing).
   const tones = lookTones();
-  api.send('ui:look', { a: root.getPropertyValue('--a'), b: root.getPropertyValue('--b'), c: root.getPropertyValue('--c'), tones });
+  const lookPayload = { a: root.getPropertyValue('--a'), b: root.getPropertyValue('--b'), c: root.getPropertyValue('--c'), tones, rev: S.lookRev };
+  const lookSig = JSON.stringify(lookPayload);
+  if (lookSig !== lastLookSent && (document.hasFocus() || !lastLookSent)) {
+    lastLookSent = lookSig;
+    api.send('ui:look', lookPayload);
+  }
   Planet.tint([tones.a, tones.b, tones.c]);
   paintWash(tones);
+  if (onLook) onLook();
 }
 // Gradient (Look > Colours): the window's ground drifts through three colours instead of being one. Each is the
 // ground at its own lightness, given more colour and turned a short step round the wheel, never further: a step
@@ -1343,7 +1370,7 @@ function renderTabs(anim) {
   renderWs();
   const untileBtn = $('#b-untile');
   const syncBtn = $('#b-sync');
-  if (untileBtn) untileBtn.hidden = !S.tabs.some((t) => t.group);
+  if (untileBtn) untileBtn.hidden = S.shown.length < 2;
   if (syncBtn) {
     syncBtn.hidden = S.shown.length < 2;
     if (syncBtn.hidden && syncBtn.classList.contains('on')) syncBtn.classList.remove('on');
@@ -3884,7 +3911,12 @@ function buildMail(root) {
     if (!place || place.snoozed) inboxMsgs = msgs;
     if (r.folders) boxes = { ...boxes, ...r.folders };
     loadPeople();
-    status.textContent = r.errors.length ? r.errors.join(' ') : tally();
+    if (r.errors.length) {
+      status.replaceChildren(
+        h('span', null, r.errors.join(' ')),
+        h('button', { class: 'tb', style: 'margin-left:8px', title: 'Retry connecting to mail', onclick: () => load() }, 'Retry'),
+      );
+    } else status.textContent = tally();
     drawFlip();
     drawList();
     warmTop();
@@ -4129,7 +4161,7 @@ function buildMail(root) {
       end.push(flip);
       // Said in one line under the head: held back, with the buttons that let them in (this once, for this sender
       // from now on, or for everyone); or let in by a rule, with the button that takes the rule back.
-      if (r.remote) {
+      if (r.remote && !auto) {
         held = h('div', { class: 'mheld' });
         const say = (words) => h('span', { title: words }, words);
         const letIn = () => {
@@ -4138,16 +4170,11 @@ function buildMail(root) {
           body.src = src();
         };
         const drawHeld = () => {
-          if (auto) return held.replaceChildren(ico('image'), say(auto === 'all' ? 'Pictures load on their own in every message.' : 'Pictures load on their own for this sender.'), h('button', { class: 'tb', title: 'Hold pictures back again until you ask', onclick: () => {
-            if (auto === 'all') api.send('settings:set', { mailPics: 'ask' });
-            else picsKeep(who, false);
-            auto = '';
-            held.remove();
-          } }, 'Ask first'));
-          held.replaceChildren(...[ico('image'), say('Pictures are held back: loading them tells the sender you opened this.'),
+          if (auto) return held.remove();
+          held.replaceChildren(...[ico('image'), say('Pictures are held back. Tracking pixels are always stripped automatically.'),
             h('button', { class: 'tb', title: 'Load the pictures in this message', onclick: () => (letIn(), held.remove()) }, 'Show pictures'),
             who && h('button', { class: 'tb quiet', title: 'Load pictures from ' + who + ' without asking, from now on', onclick: () => (picsKeep(who, true), (auto = 'who'), letIn(), drawHeld()) }, 'Always for this sender'),
-            h('button', { class: 'tb quiet', title: 'Load pictures in every message without asking. Faster, but senders can see when you open their mail.', onclick: () => (api.send('settings:set', { mailPics: 'always' }), (auto = 'all'), letIn(), drawHeld()) }, 'Always show'),
+            h('button', { class: 'tb quiet', title: 'Auto-load real pictures in every message (1x1 tracking pixels stay blocked).', onclick: () => (api.send('settings:set', { mailPics: 'always' }), (auto = 'all'), letIn(), drawHeld()) }, 'Always show'),
           ].filter(Boolean));
         };
         drawHeld();
@@ -6345,10 +6372,11 @@ function buildLook() {
   const s = S.settings;
   const seg = (key, options) => {
     const box = h('div', { class: 'seg' });
-    const cur = key === 'siteLook' ? (s[key] || 'off') : s[key];
+    const cur = key === 'siteLook' ? effectiveSiteLook(s) : s[key];
     for (const [value, label] of options) {
       box.append(h('button', { class: 'opt' + (cur === value ? ' sel' : ''), onclick: (e) => {
         [...box.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
+        padLive = null;
         set({ [key]: value });
       } }, label));
     }
@@ -6370,8 +6398,10 @@ function buildLook() {
   paintHue();
   const tonesEl = toneEditor(set);
   const accentSeg = seg('siteAccent', [[false, 'From the look'], [true, 'From the site']]);
+  const siteLookSeg = seg('siteLook', [['off', 'Original'], ['tint', 'Tint']]);
   const pad = colourPad(set, tonesEl, accentSeg);
   onLook = () => {
+    if (!hue.isConnected && !siteLookSeg.isConnected) return (onLook = null);
     paintHue();
     paintStrength();
     paintGrad();
@@ -6379,8 +6409,13 @@ function buildLook() {
     const isClear = S.settings.material === 'clear';
     strength.seeLine.classList.toggle('dim', !isClear);
     strength.seeInput.disabled = !isClear;
+    if (document.activeElement !== strength.seeInput) strength.seeInput.value = String(S.settings.see ?? 70);
     if (strength.syncMats) strength.syncMats();
+    siteLookSeg.show(effectiveSiteLook(S.settings));
+    accentSeg.show(!!S.settings.siteAccent);
+    if (document.activeElement !== hue) hue.value = String(S.settings.hue ?? 0);
     if (document.activeElement !== strength) strength.value = String(S.settings.strength ?? 100);
+    if (strength.grad && document.activeElement !== strength.grad) strength.grad.value = String(S.settings.gradient ?? 0);
     requestAnimationFrame(() => (tonesEl.redraw(), pad.isConnected && (pad.redraw(), paintGrad())));
   };
   const presets = h('div', { class: 'lk-looks' });
@@ -7281,9 +7316,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
   const tones = h('div', { class: 'seg', title: 'How many colours a Roll makes: 2 is ground and ink, 3 adds an accent, 4 adds a surface' });
   for (const [v, label] of [[0, 'Any'], [2, '2'], [3, '3'], [4, '4']]) tones.append(h('button', { class: 'opt' + ((S.settings.rollTones || 0) === v ? ' sel' : ''), 'data-rt': String(v), 'aria-label': v ? v + ' tones' : 'Any number of tones', onclick: (e) => {
     [...tones.children].forEach((b) => b.classList.toggle('sel', b === e.currentTarget));
-    S.settings.rollTones = v;
-    set({ rollTones: v });
-    rollLook();
+    rollLook(v);
   } }, label));
   const adjust = h('div', { class: 'adj' },
     strength.pad,
@@ -7294,7 +7327,13 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     h('div', { class: 'line', title: 'How many colours Roll generates' }, h('label', null, 'Roll tones'), tones),
     h('div', { class: 'line', title: 'From the site: the accent is the colour of the site you are on (its theme colour, else the main colour of its icon), and changes as you change tabs' }, h('label', null, 'Accent'), strength.accentSeg),
     h('div', { class: 'line', title: 'Experimental window materials' }, h('label', null, 'More'), extraMats),
-    h('div', { class: 'line' }, h('label', null, ''), h('button', { class: 'opt quiet', title: 'Hue, Swap and Strength back to how the look came', onclick: () => ((hue.value = 0), (strength.value = 100), set({ hue: 0, swap: false, strength: 100, gradient: 0 })) }, 'Reset adjustments')),
+    h('div', { class: 'line' }, h('label', null, ''), h('button', { class: 'opt quiet', title: 'Hue, Swap and Strength back to how the look came', onclick: () => {
+      padLive = null;
+      hue.value = 0;
+      strength.value = 100;
+      if (strength.grad) strength.grad.value = 0;
+      set({ hue: 0, swap: false, strength: 100, gradient: 0 });
+    } }, 'Reset adjustments')),
   );
   adjust.hidden = !lookMore;
   const adjustBtn = h('button', { class: 'disc' + (lookMore ? ' on' : ''), 'aria-expanded': String(lookMore), title: 'Color pad, individual tones, hue, strength, gradient, and experimental surfaces', onclick: () => {
@@ -7311,10 +7350,14 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     h('div', { class: 'lk-ctl' },
       h('div', { class: 'line' }, h('label', null, 'Surface'), mats),
       strength.seeLine,
-      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), seg('siteLook', [['off', 'Original'], ['tint', 'Tint']])),
+      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), siteLookSeg),
       h('div', { class: 'rollrow' },
-        h('button', { class: 'opt roll', title: 'Generate a fresh, high-contrast theme automatically', onclick: rollLook }, 'Roll theme'),
-        h('button', { class: 'opt quiet', title: 'Flip ground and ink with automatic contrast', onclick: () => set({ swap: !S.settings.swap }) }, 'Swap light/dark'),
+        h('button', { class: 'opt roll', title: 'Generate a fresh, high-contrast theme automatically', onclick: () => rollLook() }, 'Roll theme'),
+        h('button', { class: 'opt quiet', title: 'Flip ground and ink with automatic contrast', onclick: () => {
+          padLive = null;
+          S.settings.swap = !S.settings.swap;
+          set({ swap: S.settings.swap });
+        } }, 'Swap light/dark'),
       ),
       adjustBtn,
       adjust,
@@ -8224,7 +8267,8 @@ api.on('state', (s) => {
   const a = active();
   const n = a ? a.blocked || 0 : 0;
   const looks = S.settings.looks || {};
-  $('#b-site').classList.toggle('live', !!(a && looks[hostOf(a.url)]));
+  const siteEff = a && a.url ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings) : 'off';
+  $('#b-site').classList.toggle('live', siteEff === 'tint' || siteEff === 'reader');
   const sb = $('#b-shield');
   sb.classList.toggle('n', n > 0);
   sb.dataset.n = n > 999 ? '999+' : n || '';

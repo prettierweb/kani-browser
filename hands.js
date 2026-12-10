@@ -205,6 +205,8 @@ function locate(n) {
     tag,
     field,
     choice: tag === 'SELECT',
+    toggleable: type === 'checkbox' || type === 'radio' || /^(checkbox|radio|switch)$/.test(e.getAttribute('role') || ''),
+    checked: Boolean(e.checked || e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-pressed') === 'true'),
     password: type === 'password',
     file: type === 'file',
     value: field && type !== 'password' ? tidy(e.isContentEditable ? e.innerText : e.value).slice(0, 120) : '',

@@ -108,7 +108,18 @@ async function withBox(a, box, fn, pass, or, lane) {
   }
   for (let again = 0; ; again++) {
     const k = client(a, lane || 'main');
-    const c = await k.p;
+    let c;
+    try {
+      c = await k.p;
+    } catch (e) {
+      // Transient connect timeout or dropped handshake: retry once after a brief backoff.
+      if (!again) {
+        drop(k.key, k);
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      throw e;
+    }
     k.n++;
     clearTimeout(k.t);
     let ran = false;

@@ -313,22 +313,40 @@ function door() {
 }
 const AGENT_COLORS = ['#d8f24a', '#38bdf8', '#ff6a3d', '#c084fc', '#facc15', '#34d399'];
 const agentColors = new Map();
-function agentIdentity(pid, client) {
+function friendlyAgentName(client, custom) {
+  const c = String(custom || '').trim().replace(/[<>]/g, '').slice(0, 20);
+  if (c) return c;
+  const raw = String(client || '').trim();
+  if (!raw || /^(mcp|node|kani)$/i.test(raw)) return 'Agent';
+  if (/antigravity|gemini/i.test(raw)) return 'Neon';
+  if (/claude/i.test(raw)) return 'Claude';
+  if (/codex|openai/i.test(raw)) return 'Codex';
+  if (/cursor/i.test(raw)) return 'Cursor';
+  if (/windsurf/i.test(raw)) return 'Windsurf';
+  if (/^t3/i.test(raw)) return 'T3';
+  return raw.replace(/[-_]?client$/i, '').slice(0, 18) || 'Agent';
+}
+function agentIdentity(pid, client, custom) {
   const key = pid > 0 ? String(pid) : String(client || 'agent');
   let info = agentColors.get(key);
   if (!info) {
     const idx = agentColors.size;
     const color = AGENT_COLORS[idx % AGENT_COLORS.length];
-    const base = client && !/^(mcp|node|kani)$/i.test(client) ? client : 'Agent';
-    info = { color, idx: idx + 1, label: `${base} ${idx + 1}` };
+    const base = friendlyAgentName(client, custom);
+    const same = [...agentColors.values()].filter((x) => x.base === base).length;
+    const label = same ? `${base} ${same + 1}` : base;
+    info = { color, idx: idx + 1, base, label };
     agentColors.set(key, info);
+  } else if (custom) {
+    const next = friendlyAgentName(client, custom);
+    if (next && next !== info.label) info.label = next;
   }
   return info;
 }
 const agentLastTab = new Map();
 async function answer(ask) {
   const pid = Number(ask && ask.pid);
-  const ag = agentIdentity(pid, ask && ask.client);
+  const ag = agentIdentity(pid, ask && ask.client, ask && ask.agent);
   // Scope each agent to its own last-used tab when `tab` is omitted so 2+ agents never fight over active focus.
   if (ask && !ask.tab && ask.do !== 'open' && ask.do !== 'tabs' && pid > 0 && agentLastTab.has(pid)) {
     const owned = agentLastTab.get(pid);
@@ -549,9 +567,26 @@ async function answer_(ask) {
   }
   if (ask.do === 'fill_form') {
     const fields = Array.isArray(ask.fields) ? ask.fields.slice(0, 30) : [];
-    if (!fields.length) return { error: 'Pass fields: [{ n, text|option|path, mode?: "type"|"select"|"click"|"upload" }]' };
+    if (!fields.length) return { error: 'Pass fields: [{ n, text|option|path|checked, mode?: "type"|"select"|"click"|"check"|"upload" }]' };
     const results = [];
     for (const f of fields) {
+      const wantCheck = typeof f.checked === 'boolean' || f.mode === 'check';
+      if (wantCheck) {
+        const want = f.checked !== false;
+        const L = await inPage(wc, 'locate', Math.round(Number(f.n)));
+        if (!L || L.error) {
+          results.push({ n: f.n, mode: 'check', ok: false, error: (L && L.error) || 'Control not found' });
+          continue;
+        }
+        if (Boolean(L.checked) === want) {
+          results.push({ n: f.n, mode: 'check', ok: true, did: `Already ${want ? 'checked' : 'unchecked'}` });
+          continue;
+        }
+        const r = await answer_({ ...ask, do: 'click', n: f.n, label: f.label });
+        if (r.error) results.push({ n: f.n, mode: 'check', ok: false, error: r.error });
+        else results.push({ n: f.n, mode: 'check', ok: true, did: r.did || (want ? 'Checked' : 'Unchecked') });
+        continue;
+      }
       const mode = f.mode || (f.option !== undefined ? 'select' : f.path !== undefined ? 'upload' : f.text !== undefined ? 'type' : 'click');
       const sub = { ...ask, do: mode, n: f.n, text: f.text, option: f.option, path: f.path, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
       const r = await answer_(sub);
@@ -732,7 +767,7 @@ async function hand(t, ask) {
   const pillSay = typing ? (L.choice ? 'Choosing "' : 'Typing "') + txt.slice(0, 40) + (txt.length > 40 ? '…' : '') + '"' + (L.choice ? ' in' : ' into') + named : 'Clicking' + named;
   act(t.id, typing ? 'typing' : 'clicking', pillSay, { x: L.x, y: L.y, rect: L.rect, vw: L.w, vh: L.h });
   const z = wc.getZoomFactor() || 1;
-  const ag = agentIdentity(Number(ask && ask.pid), ask && ask.client);
+  const ag = agentIdentity(Number(ask && ask.pid), ask && ask.client, ask && ask.agent);
   const curLook = { ...(hooks.look(t.task) || {}), c: ag.color, a: '#101214', tag: ag.label };
   const glide = async () => {
     await inPage(wc, 'cursor', L.x, L.y, cursors.get(t.id), true, curLook, pillSay);

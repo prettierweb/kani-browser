@@ -20,21 +20,33 @@ try {
   // The page's own ground is painted under everything even while the page is invisible (Wikipedia's grey), so it goes too.
   const held = 'html:not([data-kin]):not(#__kani_)';
   const early = window.top === window && ipcRenderer.sendSync('page:early', location.href);
+  let preKey = '';
+  let earlyCancelled = false;
   if (early) {
     const ground = /^rgba\([\d.,]+\)$/.test(early.ground || '') ? early.ground : 'transparent';
-    webFrame.insertCSS(`${held}{opacity:0;animation:__kani_show 0s 2.5s forwards}${held}{background:${ground}!important}${held} body{background:transparent!important}html[data-kin]{transition:opacity .1s ease-out}@keyframes __kani_show{to{opacity:1}}`);
+    preKey = webFrame.insertCSS(`${held}{opacity:0;animation:__kani_show 0s 2.5s forwards}${held}{background:${ground}!important}${held} body{background:transparent!important}html[data-kin]{transition:opacity .1s ease-out}@keyframes __kani_show{to{opacity:1}}`);
     if (early.src && contextBridge.executeInMainWorld) {
       const go = new Function('pal', `return (${early.src})(pal)`);
       // style sheets the page is still waiting for: sorted against them missing, everything came out wrong
       const ready = () => document.body && [...document.querySelectorAll('link[rel~=stylesheet]')].every((l) => l.sheet || l.disabled || !l.isConnected);
       const tries = { n: 0 };
       const frame = () => {
-        if (document.documentElement && document.documentElement.hasAttribute('data-kin')) return; // already on
+        if (earlyCancelled || (document.documentElement && document.documentElement.hasAttribute('data-kin'))) return;
         if (ready()) return contextBridge.executeInMainWorld({ func: go, args: [early.pal] });
         if (++tries.n < 600) requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
     }
+  }
+  if (window.top === window) {
+    ipcRenderer.on('page:untint', () => {
+      earlyCancelled = true;
+      if (preKey) {
+        try { webFrame.removeInsertedCSS(preKey); } catch {}
+        preKey = '';
+      }
+      try { if (document.documentElement) document.documentElement.removeAttribute('data-kin'); } catch {}
+    });
   }
 } catch {}
 
@@ -87,14 +99,16 @@ function farble(key) {
     if (n < 256 || call(tag, data) !== '[object Uint8ClampedArray]' || data.length < n * 4) return hit;
     const next = rng(key ^ imul(w, 0x9e3779b1) ^ imul(h, 0x85ebca6b));
     const want = Math.min(24, 6 + (n >>> 13));
-    let left = n * 2; // how far it may look for solid pixels, so a huge empty canvas costs next to nothing
-    while (hit.length < want && left > 0) {
+    let left = Math.min(n, 4096); // strict O(1) bound so large interactive/WebGL canvases never stall the main thread
+    let tries = 0;
+    while (hit.length < want && left > 0 && tries++ < 64) {
       let p = next() % n;
       // on to the next solid pixel: on a see-through one the change would not last
       let far = 0;
-      while (data[p * 4 + 3] !== 255 && far < n) (p = p + 1 === n ? 0 : p + 1), far++;
+      const stepCap = Math.min(n, 256);
+      while (data[p * 4 + 3] !== 255 && far < stepCap) (p = p + 1 === n ? 0 : p + 1), far++;
       left -= far + 1;
-      if (data[p * 4 + 3] !== 255) break; // nothing drawn
+      if (data[p * 4 + 3] !== 255) continue; // transparent region: try another probe
       if (hit.includes(p)) continue; // twice would put it back
       data[p * 4 + (next() % 3)] ^= 1;
       hit.push(p);

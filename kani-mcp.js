@@ -152,7 +152,7 @@ const TOOLS = [
   {
     name: 'fill_form',
     description:
-      "Batch-fill multiple form fields in a single call. Pass fields: [{ n, text|option|path, mode?: 'type'|'select'|'click'|'upload', label?, overwrite? }]. Returns per-field status and verification.",
+      "Batch-fill multiple form fields in a single call, including text inputs, dropdowns, file uploads, and checkboxes/radios. Pass fields: [{ n, text|option|path|checked, mode?: 'type'|'select'|'click'|'check'|'upload', label?, overwrite? }]. Setting checked: true/false is idempotent (only clicks if the checkbox/radio is not already in that state). Returns per-field status and verification.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -163,10 +163,11 @@ const TOOLS = [
             type: 'object',
             properties: {
               n: { type: 'number' },
-              mode: { type: 'string', enum: ['type', 'select', 'click', 'upload'] },
+              mode: { type: 'string', enum: ['type', 'select', 'click', 'check', 'upload'] },
               text: { type: 'string' },
               option: { type: 'string' },
               path: { type: 'string' },
+              checked: { type: 'boolean', description: 'Desired state for checkbox/radio/switch controls (idempotent)' },
               label: { type: 'string' },
               overwrite: { type: 'boolean' },
             },

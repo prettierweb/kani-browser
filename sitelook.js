@@ -356,9 +356,11 @@ function tint(pal) {
   const relook = (el, o, C) => {
     if (o.svg || o.mask || (o.bg && o.bg[3] > 0.05) || el === document.documentElement) return false;
     const now = parse(bgOf(el, C));
-    // Never stamp a permanent ground onto any element while it is hovered (or animating out of hover):
-    // otherwise hover highlights on X sidebar, Google/YouTube search suggestions, and list rows stay stuck forever.
-    if (!now || now[3] <= 0.05 || el.matches(':hover') || (el.getAnimations && el.getAnimations().length)) return false;
+    // Never stamp a permanent ground onto interactive controls or small rows while hovered (or animating out of hover):
+    // otherwise hover highlights on X sidebar, search suggestions, and list rows stay stuck forever.
+    // Page-level containers (body, #root, form wrappers) are excluded since :hover matches the entire ancestor chain.
+    const hoverable = el !== document.body && (el.matches(HOVER) || (el.offsetWidth > 0 && el.offsetWidth < innerWidth * 0.5 && el.offsetHeight > 0 && el.offsetHeight < 120));
+    if (!now || now[3] <= 0.05 || (hoverable && el.matches(':hover')) || (el.getAnimations && el.getAnimations().length)) return false;
     o.bg = now;
     o.line = el.offsetHeight > 0 && el.offsetHeight <= 6 && el.offsetWidth > 24;
     return true;
@@ -552,11 +554,11 @@ function tint(pal) {
     else setTimeout(() => pump(null), 16);
   };
   const settle = (el) => {
-    if (K.wait.has(el)) return;
+    if (K.off || K.wait.has(el)) return;
     K.wait.add(el);
     setTimeout(() => {
       K.wait.delete(el);
-      if (el.isConnected) (K.queue.add(el), later());
+      if (!K.off && el.isConnected) (K.queue.add(el), later());
     }, 400);
   };
 
@@ -578,7 +580,7 @@ function tint(pal) {
         // on Clear, check against the actual glass tone so text stays crisp over blurred wallpaper.
         const t = +head.slice(1) / 10;
         const need = clear ? 5.2 : 4.5;
-        c = P.e && t < 0.8 ? css(readable(P.e, bgRef, need)) : css(readable(mix(P.a, P.b, 0.55 + 0.45 * t), bgRef, need), al);
+        c = P.e && t < 0.8 ? css(readable(P.e, bgRef, need), al) : css(readable(mix(P.a, P.b, 0.55 + 0.45 * t), bgRef, need), al);
       }
       return `[data-ki="${k}"]${X}{color:${c}!important}`;
     }
@@ -625,7 +627,7 @@ function tint(pal) {
       // page it showed as a near-black block.
       '#cinematics,#cinematics-container,ytd-watch-flexy #cinematics{display:none!important}',
       `[data-kb]${X}{border-color:${P.see === 'clear' ? css(P.b, 0.14) : css(mix(P.a, P.b, 0.22))}!important}`,
-      `input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color])${X},textarea${X},select${X}{color:${css(P.b)}!important;caret-color:${css(P.c)}!important;background-color:${css(mix(P.a, P.b, 0.08))}!important;border-color:${css(mix(P.a, P.b, 0.24))}!important}`,
+      `html${X} :where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=submit]):not([type=button]):not([type=reset]):not([type=file]):not([type=image]):not([type=hidden]),textarea,select)${X}{color:${css(P.b)}!important;caret-color:${css(P.c)}!important;background-color:${P.see === 'clear' ? css(mix(P.a, P.b, 0.08), 0.72) : css(mix(P.a, P.b, 0.08))}!important;border-color:${css(mix(P.a, P.b, 0.24))}!important}`,
     ];
     // Clear: no frosting anywhere on the page. Over a see-through page Chromium draws a site's frosting black (X's top
     // bar), and draws no blur at all for ours.
@@ -644,6 +646,8 @@ function tint(pal) {
     for (const [v, ink, g, end] of [['d', dk, [245, 245, 245], [0, 0, 0]], ['l', lt, [28, 28, 28], [255, 255, 255]]]) {
       r.push(`[data-kl="${v}"]${X},[data-kl="${v}"]${X} [data-ki]${X}{color:${css(ink)}!important}`);
       r.push(`[data-kl="${v}"]${X} [data-ki^="L"]${X},[data-kl="${v}"][data-ki^="L"]${X}{color:${css(toward(P.c, end, g, 4.5))}!important}`);
+      // Tinted form fields always paint their own P.a/P.b background above, so keep their text in P.b even inside a data-kl container.
+      r.push(`[data-kl="${v}"]${X} :where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=submit]):not([type=button]):not([type=reset]):not([type=file]):not([type=image]):not([type=hidden]),textarea,select)${X}{color:${css(P.b)}!important}`);
     }
     K.css = r.join('\n');
     K.style.textContent = K.css;
@@ -690,41 +694,60 @@ function tint(pal) {
   };
   K.paintGlass = (g) => {
     K.glass = g;
-    for (const el of K.pins) el.isConnected ? bar(el) : K.pins.delete(el);
+    for (const el of [...K.pins]) el.isConnected ? bar(el) : (unbar(el), K.pins.delete(el));
   };
 
   // The page or its body changed its style or class. If the site switched its own light or dark (its page ground went
   // from light to dark or back), everything is sorted again from the site's own colours, read with Kani's sheet off.
   const rebase = () => {
-    // a page body that had no ground of its own when first seen and has one now (a site painting it once its app starts)
+    if (K.off) return;
+    // Read body's real site ground with Kani's sheet disabled so we never stamp Kani's own P.a onto document.body.
     const rb = document.body && K.rec.get(document.body);
-    if (rb && relook(document.body, rb)) mark(document.body, rb);
+    if (rb && !(rb.bg && rb.bg[3] > 0.05)) {
+      const sh = K.style && K.style.sheet;
+      if (sh) sh.disabled = true;
+      try {
+        if (relook(document.body, rb)) mark(document.body, rb);
+      } finally {
+        if (sh) sh.disabled = false;
+      }
+    }
     const nb = siteBase();
     if (Math.abs(light(nb) - light(K.base)) < 0.25) return;
     K.base = nb;
     K.lp = light(nb) > 0.5;
     K.drop();
-    K.style.sheet.disabled = true;
+    if (K.style && K.style.sheet) K.style.sheet.disabled = true;
     if (K.shade) K.shade.disabled = true;
-    for (const scope of [document, ...K.roots]) for (const el of scope.querySelectorAll('[data-kg],[data-ki],[data-kb],[data-kx],[data-ksv],[data-kl]')) for (const a of ATTRS) el.removeAttribute(a);
-    for (const scope of [document, ...K.roots]) unclass(scope);
-    K.rec = new WeakMap();
-    K.pins.clear();
-    K.kinds.clear();
-    K.far.clear();
-    sweep(document.documentElement, true);
-    render(); // a new sheet, on again
-    if (K.style.sheet) K.style.sheet.disabled = false;
-    if (K.shade) K.shade.disabled = false;
+    try {
+      for (const scope of [document, ...K.roots]) for (const el of scope.querySelectorAll('[data-kg],[data-ki],[data-kb],[data-kx],[data-ksv],[data-kl]')) for (const a of ATTRS) el.removeAttribute(a);
+      for (const scope of [document, ...K.roots]) unclass(scope);
+      K.rec = new WeakMap();
+      K.pins.clear();
+      K.kinds.clear();
+      K.far.clear();
+      sweep(document.documentElement, true);
+      render(); // a new sheet, on again
+    } finally {
+      if (K.style && K.style.sheet) K.style.sheet.disabled = false;
+      if (K.shade) K.shade.disabled = false;
+    }
   };
 
   const watch = () => {
-    if (K.obs) return;
+    if (K.obs || K.off) return;
     // New parts of the page (feeds, menus, comments) are sorted as they arrive, a batch a frame.
     K.obs = new MutationObserver((list) => {
+      if (K.off) return;
       for (const m of list) {
         if (m.type === 'attributes') K.queue.add(m.target);
-        else for (const n of m.addedNodes) if (n.nodeType === 1) K.queue.add(n);
+        else for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          // Late CSS-in-JS <style> or <link rel=stylesheet> injection (React/Emotion/Ashby) can paint containers white after first sweep.
+          if ((n.tagName === 'STYLE' && n.id !== '__kani_tint') || (n.tagName === 'LINK' && /stylesheet/i.test(n.rel || ''))) {
+            if (document.body) K.queue.add(document.body);
+          } else K.queue.add(n);
+        }
       }
       later();
     });
@@ -733,27 +756,39 @@ function tint(pal) {
     // A row lit only by :hover changes nothing the observer hears: the part under the pointer and a few above it are
     // looked at again for a ground the ink can't be read on (lit()). Inside a shadow root the event names only the
     // root's own part; its path says which part it really was.
-    document.addEventListener('mouseover', (e) => {
+    const onOver = (e) => {
+      if (K.off) return;
       for (let el = (e.composedPath && e.composedPath()[0]) || e.target, i = 0; el && el.nodeType === 1 && i < 4; el = upOf(el), i++) K.litq.add(el);
       later();
-    }, { capture: true, passive: true });
-    // Scrolling toward parts not sorted yet: a short slice right away, between frames, not only when the page is idle.
-    addEventListener('scroll', () => {
+    };
+    const onScroll = () => {
       if (K.kick || K.off || !K.far.size) return;
       K.kick = true;
-      setTimeout(() => ((K.kick = false), pump(null, 3)), 0);
-    }, { capture: true, passive: true });
+      setTimeout(() => ((K.kick = false), !K.off && pump(null, 3)), 0);
+    };
+    document.addEventListener('mouseover', onOver, { capture: true, passive: true });
+    addEventListener('scroll', onScroll, { capture: true, passive: true });
+    K.unwatch = () => {
+      document.removeEventListener('mouseover', onOver, { capture: true });
+      removeEventListener('scroll', onScroll, { capture: true });
+    };
     // The page and its body: a change to their style or class may be the site switching its own light or dark.
-    K.top = new MutationObserver(() => ((K.recheck = true), later()));
+    K.top = new MutationObserver(() => {
+      if (K.off) return;
+      K.recheck = true;
+      later();
+    });
     K.top.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme', 'dark'] });
     if (document.body) K.top.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
   };
   let lastRebase = 0;
   const later = () => {
-    if (K.busy) return;
+    if (K.off || K.busy) return;
     K.busy = true;
-    requestAnimationFrame(() => {
+    K.raf = requestAnimationFrame(() => {
       K.busy = false;
+      K.raf = 0;
+      if (K.off) return;
       // a site that rebuilds its head took the sheet with it
       if (!K.style.isConnected) (document.head || document.documentElement).append(K.style);
       for (const root of K.roots) root.host.isConnected ? wear(root) : K.roots.delete(root);
@@ -779,13 +814,19 @@ function tint(pal) {
   };
 
   K.set = (p) => {
+    if (K.off) return false;
+    // Ignore out-of-order stale theme updates from rapid rolls.
+    if (p.seq && K.seq && p.seq < K.seq) return true;
+    if (p.seq) K.seq = p.seq;
     // The page may show (tab-preload.js held it back, its own ground taken away, until it was tinted). Said first:
     // the site's ground must be back before it is read, or a dark site (X) was read as having none and taken for a
     // light one, and its black came back untinted. Nothing is drawn before this run ends, so it still shows tinted.
     // Taking the tint off leaves it on.
     if (!document.documentElement.hasAttribute('data-kin')) document.documentElement.setAttribute('data-kin', '');
-    const sig = JSON.stringify([p.a, p.b, p.c, p.d, p.e, p.see]);
+    const sig = JSON.stringify([p.a, p.b, p.c, p.d, p.e, p.see, p.glass || null]);
+    const prevA = K.pal && K.pal.a;
     const relit = K.sig && K.sig !== sig;
+    const flipped = !!(prevA && (light(prevA) > 0.5) !== (light(p.a) > 0.5));
     if (relit) K.drop(); // the glass was read under the last look
     K.pal = p;
     K.sig = sig;
@@ -811,7 +852,14 @@ function tint(pal) {
     watch();
     // parts marked as lit were judged against the last look's ink: looked at again under this one
     if (relit) {
-      for (const s of [document, ...K.roots]) for (const el of s.querySelectorAll('[data-kl]')) K.litq.add(el);
+      for (const s of [document, ...K.roots]) {
+        for (const el of s.querySelectorAll('[data-kl]')) K.litq.add(el);
+        if (flipped) {
+          for (const el of s.querySelectorAll('div,section,main,article,header,aside,form')) {
+            if (K.rec.has(el)) K.litq.add(el);
+          }
+        }
+      }
       if (K.litq.size) later();
     }
     return true;
@@ -892,36 +940,41 @@ const palette = (p, swap, see) => ({ a: hex(swap ? p.b : p.a), b: hex(swap ? p.a
 // Runs inside the page: takes Tint or Reader off again, leaving the page as the site made it.
 function undo() {
   const K = window.__kaniTint;
-  // the page and every shadow root the tint went into (X's chat)
   const scopes = [document, ...((K && K.roots) || [])];
-  for (const s of scopes) for (const el of s.querySelectorAll('[class*="__k"]')) for (const c of [...el.classList]) if (/^__k(f[ab]$|[ab]-)/.test(c)) el.classList.remove(c);
+  if (K) {
+    K.off = true;
+    if (K.raf) cancelAnimationFrame(K.raf);
+    if (K.unwatch) K.unwatch();
+    if (K.obs) K.obs.disconnect();
+    if (K.top) K.top.disconnect();
+    if (K.drop) K.drop();
+    if (K.unhook) K.unhook();
+    if (K.far) K.far.clear();
+    if (K.queue) K.queue.clear();
+    if (K.litq) K.litq.clear();
+    if (K.wait) K.wait.clear();
+    if (K.pins) K.pins.clear();
+  }
+  for (const s of scopes) {
+    for (const el of s.querySelectorAll('[class*="__k"]')) for (const c of [...el.classList]) if (/^__k(f[ab]$|[ab]-)/.test(c)) el.classList.remove(c);
+    for (const el of s.querySelectorAll('[data-kg],[data-ki],[data-kb],[data-kx],[data-ksv],[data-kl]')) for (const a of ['data-kg', 'data-ki', 'data-kb', 'data-kx', 'data-ksv', 'data-kl']) el.removeAttribute(a);
+    if (s !== document && K && K.shade) {
+      try {
+        s.adoptedStyleSheets = s.adoptedStyleSheets.filter((x) => x !== K.shade);
+      } catch (e) {}
+    }
+  }
   for (const id of ['__kani_reader', '__kani_reader_css', '__kani_tint', '__kani_tint_pre']) {
     const el = document.getElementById(id);
     if (el) el.remove();
   }
   for (const el of document.querySelectorAll('style[id^="__kani_tint"]')) el.remove();
   try {
-    document.documentElement.style.removeProperty('color-scheme');
-    document.documentElement.style.removeProperty('background-color');
     document.documentElement.style.removeProperty('--kani-sb');
     document.documentElement.style.removeProperty('--kani-sb-on');
     document.documentElement.style.removeProperty('--kani-sb-held');
   } catch {}
-  if (!K) return true;
-  K.off = true;
-  if (K.far) K.far.clear();
-  if (K.obs) K.obs.disconnect();
-  if (K.top) K.top.disconnect();
-  if (K.drop) K.drop();
-  if (K.unhook) K.unhook();
-  for (const s of scopes) {
-    if (s !== document && K.shade) {
-      try {
-        s.adoptedStyleSheets = s.adoptedStyleSheets.filter((x) => x !== K.shade);
-      } catch (e) {}
-    }
-    for (const el of s.querySelectorAll('[data-kg],[data-ki],[data-kb],[data-kx],[data-ksv],[data-kl]')) for (const a of ['data-kg', 'data-ki', 'data-kb', 'data-kx', 'data-ksv', 'data-kl']) el.removeAttribute(a);
-  }
+  if (K && K.roots) K.roots.clear();
   delete window.__kaniTint;
   return true;
 }
