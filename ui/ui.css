@@ -2660,6 +2660,17 @@ body.fs #marksbar { display: none !important; }
 .look .keys .kbd:hover, .look .keys .kbd:focus-visible { background: none; color: var(--c); }
 .look .keys .kbd.grab { background: none; }
 #tools .tool-off { display: none !important; }
+/* Responsive toolbar: full icons on wide/full-size windows, auto-collapse secondary icons on half-screen windows so tabs stay readable. */
+@media (max-width: 1180px) {
+  #tools :is(#b-over, #b-mobile, #b-site, #b-look, #b-notifs, #b-pass, #b-jobs) { display: none !important; }
+}
+.tb-pick { position: fixed; z-index: 40; width: 230px; padding: 10px; border-radius: 12px; background: var(--a2); border: 1px solid var(--a3); box-shadow: 0 18px 44px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 6px; }
+.tb-pick-h { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; padding: 2px 4px 4px; border-bottom: 1px solid var(--a3); }
+.tb-pick-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
+.tb-pick-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 7px; font-size: 12.5px; cursor: pointer; user-select: none; }
+.tb-pick-row:hover { background: var(--a3); }
+.tb-pick-row input { accent-color: var(--c); margin: 0; }
+.tb-pick-f { padding-top: 6px; border-top: 1px solid var(--a3); display: flex; justify-content: flex-end; }
 #b-notifs { position: relative; }
 #b-notifs .nt-dot {
   position: absolute; top: 3px; right: 3px; min-width: 14px; height: 14px; padding: 0 3px;

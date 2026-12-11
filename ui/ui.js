@@ -8009,7 +8009,18 @@ if (bMore) {
     const at = { clientX: Math.round(r.right - 220), clientY: Math.round(r.bottom + 6) };
     const a = active();
     const web = !!(a && a.url && !a.app);
+    const looks = (S && S.settings && S.settings.looks) || {};
+    const siteEff = web ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings) : 'off';
+    const notifDot = $('#b-notifs .nt-dot');
+    const notifCount = notifDot ? notifDot.textContent : '';
     menu([
+      ['Overview & tiling', () => openOver()],
+      web ? [siteEff === 'tint' ? 'Site tint: On' : 'Site tint: Off', () => api.send('site:tint-toggle')] : null,
+      ['Look', () => openLook('look'), 'Ctrl+,'],
+      web ? ['Mobile preview', () => S.activeId && api.send('phone:twin'), 'Ctrl+Shift+M'] : null,
+      ['AI Dashboard', (e) => claudeMenu(e)],
+      [notifCount ? `Notifications (${notifCount})` : 'Notifications', () => openSheet('notifs')],
+      '-',
       ['Bookmarks', () => openSheet('marks'), 'Ctrl+B'],
       ['History', () => openSheet('history'), 'Ctrl+H'],
       ['Mail', () => openMail(), 'Ctrl+M'],
@@ -8018,14 +8029,11 @@ if (bMore) {
       ['Emoji', () => openEmoji({ at: bMore.getBoundingClientRect() }), 'Ctrl+.'],
       S.pass && S.pass.state === 'ready' ? ['Proton Pass', () => api.send('pass:open'), 'Ctrl+Shift+X'] : null,
       '-',
-      web ? ['Mobile preview', () => S.activeId && api.send('phone:twin'), 'Ctrl+Shift+M'] : null,
-      ['Look', () => openLook('look'), 'Ctrl+,'],
       ['Settings', () => openLook('settings')],
-      '-',
       ['What Kani does', () => openSheet('about')],
       ['Report a bug', () => reportBug()],
       '-',
-      ['Customize toolbar', toolbarToggleItems()],
+      ['Customize toolbar…', () => openToolbarPicker(bMore)],
     ], at);
   };
 }
@@ -9020,6 +9028,7 @@ const TOOL_ITEMS = [
   ['b-bug', 'Report a bug'],
 ];
 // Secondary tools live in the overflow menu by default unless the user explicitly pins them to the strip.
+// On narrow/half-screen windows (<= 1180px), CSS automatically tucks secondary icons into the Tools menu so tabs stay wide.
 const SECONDARY_TOOLS = new Set(['b-about', 'b-bug', 'b-mail', 'b-emoji', 'b-marks', 'b-settings']);
 function isToolShown(id) {
   const hidden = new Set((S && S.settings && S.settings.hiddenTools) || []);
@@ -9049,12 +9058,56 @@ function toggleToolVisible(id) {
   applyHiddenTools();
   api.send('settings:set', patch);
 }
+function openToolbarPicker(anchorEl) {
+  const prev = $('.tb-pick');
+  if (prev) return prev.remove();
+  const pop = h('div', { class: 'pop tb-pick' });
+  const draw = () => {
+    pop.replaceChildren(
+      h('div', { class: 'tb-pick-h' }, h('b', null, 'Toolbar icons'), h('button', { class: 'tb', onclick: () => pop.remove() }, 'Done')),
+      h('div', { class: 'tb-pick-list' }, ...TOOL_ITEMS.map(([id, label]) => {
+        const on = isToolShown(id);
+        return h('label', { class: 'tb-pick-row' + (on ? ' on' : '') },
+          h('input', { type: 'checkbox', checked: on ? '' : null, onchange: () => (toggleToolVisible(id), draw()) }),
+          h('span', null, label),
+        );
+      })),
+      h('div', { class: 'tb-pick-f' }, h('button', { class: 'opt quiet', onclick: () => {
+        const patch = { hiddenTools: [], pinnedTools: [] };
+        if (S && S.settings) Object.assign(S.settings, patch);
+        applyHiddenTools();
+        api.send('settings:set', patch);
+        draw();
+      } }, 'Reset to defaults')),
+    );
+  };
+  draw();
+  document.body.append(pop);
+  const r = (anchorEl || $('#b-more') || $('#tools')).getBoundingClientRect();
+  pop.style.top = Math.round(r.bottom + 6) + 'px';
+  pop.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
+  const away = (e) => {
+    if (!pop.isConnected) return document.removeEventListener('pointerdown', away, true);
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener('pointerdown', away, true);
+    }
+  };
+  const esc = (e) => {
+    if (!pop.isConnected) return document.removeEventListener('keydown', esc, true);
+    if (e.key === 'Escape') {
+      pop.remove();
+      document.removeEventListener('keydown', esc, true);
+    }
+  };
+  setTimeout(() => {
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc, true);
+  }, 0);
+}
 function toolbarToggleItems() {
   return [
-    ...TOOL_ITEMS.map(([id, label]) => [
-      (isToolShown(id) ? '✓  ' : '    ') + label,
-      () => toggleToolVisible(id),
-    ]),
+    ['Customize toolbar…', () => openToolbarPicker($('#b-more'))],
     '-',
     ['Reset to default toolbar', () => {
       const patch = { hiddenTools: [], pinnedTools: [] };
