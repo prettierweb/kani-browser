@@ -408,7 +408,7 @@ let asks = 0;
 async function answer_(ask) {
   if (ask.do === 'tabs') return { tabs: hooks.tabs() };
   if (ask.do === 'open') {
-    const inNew = !!(ask.newTab || ask.new_tab);
+    const inNew = ask.newTab !== false && ask.new_tab !== false;
     const id = await hooks.open(ask.url, inNew, ask.group ? String(ask.group) : '', ask.client || '');
     if (!id) return { error: 'Could not open that (cancelled or only web pages and files).' };
     if (Number(ask.pid) > 0) agentLastTab.set(Number(ask.pid), id);

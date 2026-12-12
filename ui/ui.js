@@ -6509,6 +6509,7 @@ function buildLook() {
   strength.gradLine = h('div', { class: 'line', title: 'How far the ground drifts through the other colours of the look across the window. The ink reads the same everywhere.' }, h('label', null, 'Gradient'), grad);
   strength.pad = pad;
   strength.accentSeg = accentSeg;
+  strength.siteLookSeg = siteLookSeg;
   // A third word is the action's name in settings.keybinds (main.js KEY_ACTIONS): those rows can be given new keys.
   const keys = [
     ['The bar: search, addresses, commands', 'Ctrl+L', 'bar'], ['New tab', 'Ctrl+T', 'newtab'], ['Close tab', 'Ctrl+W', 'closetab'], ['Reopen closed tab', 'Ctrl+Shift+T'],
@@ -7350,7 +7351,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     h('div', { class: 'lk-ctl' },
       h('div', { class: 'line' }, h('label', null, 'Surface'), mats),
       strength.seeLine,
-      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), siteLookSeg),
+      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), strength.siteLookSeg),
       h('div', { class: 'rollrow' },
         h('button', { class: 'opt roll', title: 'Generate a fresh, high-contrast theme automatically', onclick: () => rollLook() }, 'Roll theme'),
         h('button', { class: 'opt quiet', title: 'Flip ground and ink with automatic contrast', onclick: () => {
@@ -8133,6 +8134,8 @@ api.on('cmd', (name, a) => {
       if (!box) return;
       const pick = (choice) => {
         box.hidden = true;
+        document.documentElement.classList.remove('ai-prompting');
+        sendRects();
         api.send('ai:prompt-reply', choice);
       };
       box.replaceChildren(
@@ -8142,6 +8145,8 @@ api.on('cmd', (name, a) => {
         h('button', { class: 'opt quiet', title: 'Cancel', onclick: () => pick('cancel') }, '×'),
       );
       box.hidden = false;
+      document.documentElement.classList.add('ai-prompting');
+      sendRects();
     },
     look: () => openLook('look'),
     extensions: () => {
