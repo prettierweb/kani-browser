@@ -20,10 +20,27 @@ const ACT_TEXT = 8000; // after an action, enough of the page to see what happen
 // Waits until the tab has stopped loading (or 15 s), then a breath for the page to draw.
 function settle(wc) {
   return new Promise((ok) => {
-    const end = () => (clearTimeout(cap), wc.removeListener('did-stop-loading', end), setTimeout(ok, 400));
+    let timer;
+    const end = () => {
+      clearTimeout(cap);
+      clearTimeout(timer);
+      wc.removeListener('did-start-loading', started);
+      wc.removeListener('did-stop-loading', stopped);
+      wc.removeListener('destroyed', end);
+      ok();
+    };
+    // A click can start navigation after this call, or redirect during the render delay.
+    const started = () => clearTimeout(timer);
+    const stopped = () => {
+      clearTimeout(timer);
+      timer = setTimeout(end, 400);
+    };
     const cap = setTimeout(end, 15000);
-    if (wc.isLoading()) wc.once('did-stop-loading', end);
-    else setTimeout(end, 250);
+    wc.on('did-start-loading', started);
+    wc.on('did-stop-loading', stopped);
+    wc.once('destroyed', end);
+    if (wc.isDestroyed()) return end();
+    if (!wc.isLoading()) timer = setTimeout(end, 650);
   });
 }
 
@@ -295,7 +312,10 @@ const cursors = new Map();
 
 // Every ask but the tab list shows in the Claude panel's "Your browser" strip: while it runs, then what came of it.
 const VERB = { look: 'Looked at', read: 'Read', point: 'Pointed on', open: 'Opened', switch: 'Switched to', scroll: 'Scrolled', controls: 'Read the buttons on', click: 'Clicked', type: 'Typed', back: 'Went back on', images: 'Listed the pictures on', save_image: 'Saved a picture from', close: 'Closed' };
-const HANDS = ['open', 'switch', 'scroll', 'click', 'type', 'back', 'save_image', 'close'];
+VERB.hover = 'Hovered over';
+VERB.downloads = 'Checked downloads for';
+Object.assign(VERB, { wait_for: 'Waited for', press_key: 'Pressed a key on', fill_form: 'Filled fields on', select: 'Selected on', upload: 'Attached to', review: 'Reviewed', console: 'Checked errors on' });
+const HANDS = ['open', 'switch', 'scroll', 'hover', 'click', 'type', 'back', 'save_image', 'close', 'press_key', 'fill_form', 'select', 'upload'];
 // Who is at the door, for Hub's "Connect any AI (MCP)" card. An AI app's kani-mcp.js says hello when the app
 // connects, and with every ask names the app and its own process: the app counts as connected while that process
 // lives. (A copy of the script from before 12-01 says neither: then last, the time of the last ask, is all there is.)
@@ -344,6 +364,13 @@ function agentIdentity(pid, client, custom) {
   return info;
 }
 const agentLastTab = new Map();
+const pendingSteps = new Set();
+function cancelPending() {
+  for (const step of pendingSteps) step.abort();
+}
+function checkStep(ask) {
+  if (ask.signal?.aborted === true) throw new Error('Stopped by user');
+}
 async function answer(ask) {
   const pid = Number(ask && ask.pid);
   const ag = agentIdentity(pid, ask && ask.client, ask && ask.agent);
@@ -395,22 +422,44 @@ async function answer(ask) {
   }
   const t0 = hooks.tab(ask.do === 'open' ? null : ask.tab);
   const n = ++asks;
-  hooks.did({ n, verb: VERB[ask.do], live: true, id: t0 && t0.id, group: key, color: ag.color, agentLabel: ag.label, pid, title: ask.do === 'open' ? String(ask.url || '') : t0 ? t0.title : '' });
+  const activity = { n, verb: VERB[ask.do], group: key, color: ag.color, agentLabel: ag.label, pid };
+  const opening = ask.do === 'open';
+  const target = opening ? null : t0 && t0.id;
+  const title = opening ? String(ask.url || '') : t0 ? t0.title : '';
+  hooks.did({ ...activity, live: true, id: target, title });
   if (t0 && NOW[ask.do]) act(t0.id, NOW[ask.do][0], ask.do === 'scroll' && ask.direction ? 'Scrolling ' + (/^(top|bottom)$/.test(ask.direction) ? 'to the ' : '') + String(ask.direction).slice(0, 8) : NOW[ask.do][1]);
-  const r = await answer_(ask);
+  let r;
+  const step = new AbortController();
+  pendingSteps.add(step);
+  try {
+    const stopped = new Promise(resolve => step.signal.addEventListener('abort', () => resolve({ error: 'Stopped by user' }), { once: true }));
+    const running = answer_({ ...ask, signal: step.signal }, id => {
+      if (!step.signal.aborted) hooks.did({ ...activity, live: true, id, title });
+    });
+    r = await Promise.race([running, stopped]);
+    if (step.signal.aborted) return r;
+  } catch (err) {
+    hooks.did({ ...activity, live: false, id: target, title, error: 'Action interrupted' });
+    throw err;
+  } finally {
+    pendingSteps.delete(step);
+  }
   if (!r.closed) rest(r.id || (t0 && ask.do !== 'open' && t0.id));
   const how = r.error ? '' : ask.do === 'scroll' ? (r.scrolled >= 100 ? 'to the bottom' : r.scrolled <= 0 ? 'to the top' : r.scrolled + '% down') : r.did || '';
-  hooks.did({ n, verb: VERB[ask.do], live: false, id: r.id || (t0 && t0.id), group: key, color: ag.color, agentLabel: ag.label, pid, title: r.title || (t0 && t0.title) || '', url: r.url || '', how, error: r.error || '', dir: r.dir || '' });
+  hooks.did({ ...activity, live: false, id: r.id || target, title: r.title || title, url: r.url || '', how, error: r.error || '', dir: r.dir || '' });
   return told(a, r);
 }
 let asks = 0;
 
-async function answer_(ask) {
+async function answer_(ask, opened) {
+  checkStep(ask);
   if (ask.do === 'tabs') return { tabs: hooks.tabs() };
   if (ask.do === 'open') {
     const inNew = ask.newTab !== false && ask.new_tab !== false;
-    const id = await hooks.open(ask.url, inNew, ask.group ? String(ask.group) : '', ask.client || '');
+    const id = await hooks.open(ask.url, inNew, ask.group ? String(ask.group) : '', ask.client || '', Number(ask.pid) || 0);
+    checkStep(ask);
     if (!id) return { error: 'Could not open that (cancelled or only web pages and files).' };
+    opened?.(id);
     if (Number(ask.pid) > 0) agentLastTab.set(Number(ask.pid), id);
     hooks.seen(id);
     act(id, 'looking', 'Opening ' + String(ask.url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/^file:.*\//, '').slice(0, 80));
@@ -558,6 +607,7 @@ async function answer_(ask) {
     }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      checkStep(ask);
       const body = await wc.executeJavaScriptInIsolatedWorld(1999, [{ code: '(document.body && document.body.innerText || "").toLowerCase()' }]).catch(() => '');
       const has = String(body || '').includes(want);
       if (gone ? !has : has) return after(t.id, { waited: true, matched: ask.text }, 'screen', true);
@@ -570,6 +620,7 @@ async function answer_(ask) {
     if (!fields.length) return { error: 'Pass fields: [{ n, text|option|path|checked, mode?: "type"|"select"|"click"|"check"|"upload" }]' };
     const results = [];
     for (const f of fields) {
+      checkStep(ask);
       const wantCheck = typeof f.checked === 'boolean' || f.mode === 'check';
       if (wantCheck) {
         const want = f.checked !== false;
@@ -607,13 +658,18 @@ async function answer_(ask) {
     await new Promise((ok) => setTimeout(ok, 300));
     return after(t.id, {}, 'screen', true);
   }
-  if (ask.do === 'click' || ask.do === 'type') return hand(t, ask);
+  if (ask.do === 'downloads') {
+    if (!t.claude) return { error: 'Download status is available only for agent tabs.' };
+    return { id: t.id, title: t.title, url: t.url, downloads: hooks.downloads(t.id) };
+  }
+  if (ask.do === 'hover' || ask.do === 'click' || ask.do === 'type') return hand(t, ask);
   if (ask.do === 'select') {
     const n = Math.round(Number(ask.n));
     const option = String(ask.option || '').trim();
     if (!(n > 0)) return { error: 'Say which dropdown/combobox by its number (n) from controls.' };
     if (!option) return { error: 'Say which option to select.' };
     const L = await inPage(wc, 'locate', n);
+    checkStep(ask);
     if (!L || L.error) return { error: L && L.error !== 'gone' ? L.error : `Control #${n} is detached or gone. Call controls again.` };
     if (L.password || L.file) return { error: `Control #${n} is not a selectable dropdown.` };
     if (L.choice) {
@@ -628,14 +684,17 @@ async function answer_(ask) {
     let pick = null;
     for (let i = 0; i < 8; i++) {
       await wait(100);
+      checkStep(ask);
       pick = await inPage(wc, 'poke', n, 'pickOption', option);
       if (pick && !pick.error) break;
     }
     if (!pick || pick.error) {
       // Retry without filtering in case typing cleared a non-searchable custom menu
+      checkStep(ask);
       await inPage(wc, 'poke', n, 'openCombo', '');
       for (let i = 0; i < 4; i++) {
         await wait(100);
+        checkStep(ask);
         pick = await inPage(wc, 'poke', n, 'pickOption', option);
         if (pick && !pick.error) break;
       }
@@ -714,6 +773,7 @@ async function hand(t, ask) {
   if (st.stop === 'halt') return hooks.halt(), { error: 'Sean pressed Stop: Claude may not use his browser until he turns it on again. Stop and tell him where you got to.' };
   if (st.stop) return { error: 'Sean pressed Esc on the page to stop you. Stop and ask him what he wants.' };
   const L = await inPage(wc, 'locate', n);
+  checkStep(ask);
   if (!L || L.error) return { error: L && L.error !== 'gone' ? L.error : `Number ${n} is not on the page any more (it changed). Call controls again for fresh numbers.` };
   const typing = ask.do === 'type';
   if (L.password) return { error: 'That is a password field. Claude never types passwords: ask Sean to sign in himself.' };
@@ -733,6 +793,18 @@ async function hand(t, ask) {
       if (r !== 'yes') return no(r, 'use one of his own tabs; open the page in a new tab of your own instead');
       hooks.adopt(t.id);
     }
+  }
+  if (ask.do === 'hover') {
+    const now = hooks.tab(t.id);
+    if (!now || now.wc !== wc) return gone(t.id);
+    if (!now.visible || !now.front) return { error: 'Switch to this tab first so the page can receive a real hover.' };
+    const at = await inPage(wc, 'locate', n);
+    checkStep(ask);
+    if (!at || at.error || at.covered || at.label !== L.label) return { error: 'The target changed or is covered. Refresh controls.' };
+    const z = wc.getZoomFactor() || 1;
+    act(t.id, 'looking', 'Hovering over ' + at.label, { x: at.x, y: at.y, rect: at.rect, vw: at.w, vh: at.h });
+    wc.sendInputEvent({ type: 'mouseMove', x: Math.round(at.x * z), y: Math.round(at.y * z) });
+    return after(t.id, { did: 'Hovered over ' + at.label }, 'screen', true);
   }
   const what = typing ? `type into "${L.label}"` : `press "${L.label}"`;
   if (!typing && L.risky) {
@@ -775,6 +847,7 @@ async function hand(t, ask) {
   };
   const press = async () => {
     if (now.visible) await glide();
+    checkStep(ask);
     if (!real) return inPage(wc, 'poke', n, 'click');
     const p = { x: Math.round(L.x * z), y: Math.round(L.y * z) };
     wc.sendInputEvent({ type: 'mouseMove', ...p });
@@ -790,6 +863,7 @@ async function hand(t, ask) {
   const note = (v) => typed.set(t.id, [...(typed.get(t.id) || []).filter(([k]) => k !== (L.label || 'Field')), [L.label || 'Field', v.slice(0, 120)]].slice(-10));
   if (L.choice) {
     if (now.visible) await glide();
+    checkStep(ask);
     const r = await inPage(wc, 'poke', n, 'choose', text);
     if (!r || r.error) return { error: `"${text}" is not one of the choices in "${L.label}". controls lists them.` };
     note(r.chose);
@@ -798,13 +872,16 @@ async function hand(t, ask) {
   if (real) {
     await press();
     await wait(120);
+    checkStep(ask);
     // typed as real keys only when Kani's window is the one in front, so it never takes the keyboard from elsewhere
     if (t.front) wc.focus();
     await inPage(wc, 'poke', n, 'focus', '', ask.clear);
+    checkStep(ask);
     if (text && t.front) wc.insertText(text);
     await wait(80);
     // some fields ignore text that does not come from keys: then it is set the way the page notices
     const v = (await inPage(wc, 'poke', n, 'value')) || {};
+    checkStep(ask);
     if (text && !String(v.value || '').includes(text.slice(0, 30))) await inPage(wc, 'poke', n, 'fill', text, ask.clear);
     if (ask.enter) {
       wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
@@ -813,7 +890,9 @@ async function hand(t, ask) {
     }
   } else {
     if (now.visible) await glide();
+    checkStep(ask);
     await inPage(wc, 'poke', n, 'fill', text, ask.clear);
+    checkStep(ask);
     if (ask.enter) await inPage(wc, 'poke', n, 'enter');
   }
   await wait(ask.enter ? 400 : 150);
@@ -1050,4 +1129,4 @@ function test(h, ask) {
   return answer(ask);
 }
 
-module.exports = { open, close, test, checked, pause, resume, stop, go, steer, unsent, agentState, door };
+module.exports = { open, close, test, checked, pause, resume, stop, go, steer, unsent, agentState, door, cancelPending };

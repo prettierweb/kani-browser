@@ -226,22 +226,29 @@ function applyLook() {
   root.setProperty('--sheet-wash', sheetWashPct + '%');
   // Auto-adapt ink contrast if a swap, custom edit, or Clear mode would dip below crisp readability.
   const minInk = isClear ? 7.5 : 7.0;
-  const safeInk = Roll.ratio(rawInk, rawGround) >= minInk ? rawInk : Roll.hex(Roll.clear(Roll.lch(rawInk), rawGround, minInk, isDark));
-  root.setProperty('--a', ground(rawGround));
-  root.setProperty('--b', shift(safeInk));
+  // Contrast must be measured after hue and saturation changes, including out-of-gamut clipping.
+  const g = cssHex(ground(rawGround));
+  const lighter = Roll.ratio('#ffffff', g) >= Roll.ratio('#000000', g);
+  const readable = (ink, target) => {
+    if (Roll.ratio(ink, g) >= target) return ink;
+    const adjusted = Roll.hex(Roll.clear(Roll.lch(ink), g, target, lighter));
+    return Roll.ratio(adjusted, g) >= 4.5 ? adjusted : lighter ? '#ffffff' : '#000000';
+  };
+  const safeInk = readable(cssHex(shift(rawInk)), minInk);
+  root.setProperty('--a', g);
+  root.setProperty('--b', safeInk);
   // Accent from the site: the tab you are on gives the accent (its theme colour, else its favicon's), set to a
   // lightness that reads on this ground. --c eases, so it crosses over as you change tabs.
   const site = S.settings.siteAccent && (active() || {}).tint;
   // A look's own accent keeps its hue but moves in lightness until it reads on the ground it lands on, so a
   // swapped look (or one turned dark for the planet) keeps its accent instead of going muddy.
-  const g = rawGround;
-  root.setProperty('--c', site ? Roll.onto(site, g) : shift(p.c ? Roll.onto(p.c, g) : safeInk));
+  root.setProperty('--c', readable(site || (p.c ? cssHex(shift(p.c)) : safeInk), 4.6));
   // Five-tone looks also name the surface (strip, cards, sheets) and the quiet ink; the rest mix them.
   if (p.d && !swap) {
     root.setProperty('--a2', ground(p.d));
     root.setProperty('--a3', `color-mix(in oklch, ${ground(p.d)} 80%, var(--b))`);
   } else ['--a2', '--a3'].forEach((v) => root.removeProperty(v));
-  if (p.e && !swap) root.setProperty('--b2', shift(p.e));
+  if (p.e && !swap) root.setProperty('--b2', readable(cssHex(shift(p.e)), 4.5));
   else root.removeProperty('--b2');
   // Kani's menus are their own small window, so they are told the colours.
   // Tinted pages get these same colours, hue shift and strength included, so the page and Kani never disagree.
@@ -1898,9 +1905,10 @@ function openBg(url) {
   if (url) api.send('nav:go', { text: url, newTab: true, bg: true });
 }
 const urlUnder = (el) => {
-  const hit = el && el.closest('.site, .row, li, .mb');
-  const u = hit && hit.getAttribute('title');
-  return u && /^(https?|file):/i.test(u) ? u : null;
+  if (!el || el.closest('input,textarea,[contenteditable=true]')) return null;
+  const hit = el.closest('[data-open-url], .site, .row, li, .mb');
+  const u = hit && (hit.dataset.openUrl || hit.getAttribute('title') || hit.dataset.tip);
+  return u && !/[\r\n]/.test(u) && /^(https?|file):/i.test(u) ? u : null;
 };
 document.addEventListener('mousedown', (e) => e.button === 1 && urlUnder(e.target) && e.preventDefault());
 document.addEventListener('auxclick', (e) => {
@@ -2126,8 +2134,9 @@ function drawList() {
       li.addEventListener('click', (e) => runItem(it, { ctrl: e.ctrlKey, shift: e.shiftKey }));
       // A wrong or stale address can be taken out of the suggestions for good.
       if (it.url && (it.kind === 'History' || it.kind === 'Bookmark')) {
+        li.dataset.openUrl = it.url;
         onMenu(li, () => [
-          ['Open in a new tab', () => runItem(it, { ctrl: true })],
+          ['Open in a new tab', () => openBg(it.url)],
           '-',
           [it.kind === 'Bookmark' ? 'Remove this bookmark' : 'Remove from suggestions', () => forgetItem(it)],
         ]);
@@ -2748,6 +2757,7 @@ api.on('shot', (host, src) => {
 });
 
 async function leaveTo(url, e) {
+  if (e && (e.ctrlKey || e.metaKey) && !e.shiftKey) return openBg(url);
   const beside = !!(e && e.shiftKey) && S.tabs.length > 0;
   holdBlank();
   await closeUi();
@@ -3080,6 +3090,7 @@ async function buildMarks(startFolder, keep) {
       },
     }, '★');
     const el = h('div', { class: 'row', title: m.url, onclick: (e) => leaveTo(m.url, e) }, fav(icons[host], host || m.title), h('div', null, h('div', { class: 'name' }, m.title), h('div', { class: 'host' }, where ? `${host}, ${where}` : host)), pinBtn);
+    el.dataset.openUrl = m.url;
     const home = cols.find((f) => f.items.includes(m));
     onMenu(el, () => {
       const dockCur = window.KaniHomeBento ? window.KaniHomeBento.dockGet() : [];
@@ -3841,7 +3852,13 @@ function buildMail(root) {
         const acct = accts.find((a) => a.id === m.acct);
         const row = h(
           'div',
-          { class: 'mrow' + (m.seen ? '' : ' new') + (m.star ? ' starred' : '') + (open === m ? ' sel' : ''), style: acct && acct.color ? `--acct:${acct.color}` : null, onclick: () => read(m) },
+          { class: 'mrow' + (m.seen ? '' : ' new') + (m.star ? ' starred' : '') + (open === m ? ' sel' : ''), style: acct && acct.color ? `--acct:${acct.color}` : null, onclick: () => read(m),
+            tabindex: '0', 'aria-label': (m.seen ? '' : 'Unread, ') + m.from + ', ' + m.subject,
+            onkeydown: e => {
+              if (e.target !== e.currentTarget || !['Enter', ' '].includes(e.key)) return;
+              e.preventDefault();
+              read(m);
+            } },
           avatar(m.from),
           acts,
           h('div', { class: 'top' }, h('b', null, m.from), m.star && starIcon(), m.clip && clipIcon(), snz[skey(m)] && !place && !found
@@ -4171,7 +4188,7 @@ function buildMail(root) {
         };
         const drawHeld = () => {
           if (auto) return held.remove();
-          held.replaceChildren(...[ico('image'), say('Pictures are held back. Tracking pixels are always stripped automatically.'),
+          held.replaceChildren(...[ico('image'), say('Pictures are off. Loading them can tell the sender you opened this message.'),
             h('button', { class: 'tb', title: 'Load the pictures in this message', onclick: () => (letIn(), held.remove()) }, 'Show pictures'),
             who && h('button', { class: 'tb quiet', title: 'Load pictures from ' + who + ' without asking, from now on', onclick: () => (picsKeep(who, true), (auto = 'who'), letIn(), drawHeld()) }, 'Always for this sender'),
             h('button', { class: 'tb quiet', title: 'Auto-load real pictures in every message (1x1 tracking pixels stay blocked).', onclick: () => (api.send('settings:set', { mailPics: 'always' }), (auto = 'all'), letIn(), drawHeld()) }, 'Always show'),
@@ -4533,6 +4550,21 @@ function buildMail(root) {
 // deleted from history and bookmarks in the last 30 days; each one can be put back).
 let histView = 'day';
 async function buildHistory(view) {
+  const linkRow = (row, v) => {
+    row.dataset.openUrl = v.url;
+    row.addEventListener('click', e => leaveTo(v.url, e));
+    onMenu(row, () => [
+      ['Open in a new tab', () => openBg(v.url)],
+      ['Open beside', () => leaveTo(v.url, { shiftKey: true })],
+      ['Copy address', () => navigator.clipboard.writeText(v.url)],
+      '-',
+      ['Remove from history', async () => {
+        await api.invoke('suggest:forget', v.url, true);
+        draw();
+      }],
+      ['Forget all of ' + hostOf(v.url), () => forgetSite(hostOf(v.url))],
+    ]);
+  };
   const into = paneRoot || sheet; // where it was asked for, even if another panel opens while this one loads
   if (view) histView = view;
   const filter = h('input', { id: 'filter', placeholder: 'Find a page by its name, or by anything it said', spellcheck: 'false' });
@@ -4606,6 +4638,10 @@ async function buildHistory(view) {
           h('b', null, x.tabs ? 'Window with ' + x.tabs.length + ' tabs' : x.title || x.url),
           h('span', null, x.tabs ? x.tabs.map((y) => hostOf(y.url)).filter((v, i, a) => a.indexOf(v) === i).slice(0, 4).join(', ') : hostOf(x.url)),
           h('i', null, x.at ? ago(x.at) : ''));
+        if (!x.tabs) row.dataset.openUrl = x.url;
+        onMenu(row, () => [[x.tabs ? 'Open all in new tabs' : 'Open in a new tab', () => {
+          for (const item of x.tabs || [x]) openBg(item.url);
+        }]]);
         row.addEventListener('click', async () => {
           await api.invoke('closed:open', x.k);
           draw();
@@ -4630,7 +4666,7 @@ async function buildHistory(view) {
         out.push(h('h2', { class: 'site' }, fav(pages[0].icon, host), h('span', null, host), h('i', null, pages.length + (pages.length === 1 ? ' page' : ' pages')), h('button', { class: 'opt quiet', title: "Moves all of this site's history to the trash", onclick: () => forgetSite(host) }, 'Forget this site')));
         for (const v of pages.slice(0, 6)) {
           const row = h('div', { class: 'row sub', title: v.url }, h('b', null, v.title), h('span', null, v.url.replace(/^https?:\/\/(www\.)?[^/]+/, '') || '/'), h('i', null, day(v.t)));
-          row.addEventListener('click', (e) => leaveTo(v.url, e));
+          linkRow(row, v);
           out.push(row);
         }
       }
@@ -4651,16 +4687,7 @@ async function buildHistory(view) {
       );
       // the line it was found in, with the words you typed in bold
       if (v.snip) row.append(h('q', null, ...v.snip.split(/[«»]/).map((part, n) => (n % 2 ? h('mark', null, part) : part))));
-      row.addEventListener('click', (e) => leaveTo(v.url, e));
-      onMenu(row, () => [
-        ['Open in a new tab', () => openBg(v.url)],
-        '-',
-        ['Remove from history', async () => {
-          await api.invoke('suggest:forget', v.url);
-          draw();
-        }],
-        ['Forget all of ' + hostOf(v.url), () => forgetSite(hostOf(v.url))],
-      ]);
+      linkRow(row, v);
       out.push(row);
     }
     list.replaceChildren(...(out.length ? out : [h('p', null, filter.value ? 'Nothing you visited matches that.' : 'Nothing visited yet.')]));
@@ -4889,11 +4916,19 @@ api.on('chat', (ev) => {
     taskSave();
     return taskDraw();
   }
+  if (ev.t === 'hands-history') {
+    hands.splice(0, hands.length, ...ev.rows.reverse().sort((a, b) => Number(b.live) - Number(a.live)));
+    claudeGlow();
+    return handsDraw();
+  }
   if (ev.t === 'hands') {
     const i = hands.findIndex((x) => x.n === ev.n);
-    if (i >= 0) hands[i] = { ...hands[i], ...ev, at: Date.now() };
+    if (i >= 0) hands[i] = { ...hands[i], ...ev, slow: !!ev.slow, at: Date.now() };
     else hands.unshift({ ...ev, at: Date.now() });
-    hands.length = Math.min(hands.length, 5);
+    // Keep every running action, even when another agent finishes several steps.
+    hands.sort((a, b) => Number(b.live) - Number(a.live) || b.at - a.at);
+    const finished = hands.findIndex(x => !x.live);
+    if (finished >= 0) hands.splice(finished + 12);
     taskStep(ev);
     taskDraw();
     return handsDraw();
@@ -5291,6 +5326,10 @@ function claudeMenu(e) {
   menu([
     [S && S.aiWin ? '✓  Agent active in this window (auto-allow)' : 'Activate agent in this window (auto-allow)', () => api.send('ai:window', 'mark')],
     [S && S.hasAiWin ? 'Focus AI Workspace window' : 'Open AI Workspace window', () => api.send('ai:window', 'open')],
+    ...hands.filter(x => x.live && x.id).map(x => [
+      (x.agentLabel || 'Agent') + ' · ' + x.verb + ' · Tab ' + x.id,
+      () => api.send('tab:activate', x.id),
+    ]),
     '-',
     ['Ask about this page', () => askThisPage(), 'Ctrl+E'],
     ['Give a task…', () => openBar('claude'), 'Ctrl+Shift+E'],
@@ -5927,24 +5966,32 @@ function buildClaude(root) {
   handsDraw = () => {
     if (!handsBox.isConnected && ui !== 'claude' && !isDocked('claude')) return;
     const on = S.settings.claudeHands !== false;
-    const live = hands.some((x) => x.live);
+    const activeSteps = hands.filter(x => x.live);
+    const live = activeSteps.length > 0;
+    const agents = new Set(activeSteps.map(x => x.agentLabel || 'Agent'));
+    const slow = activeSteps.find(x => x.slow);
     handsBox.classList.toggle('live', live);
     handsBox.replaceChildren(
       h(
         'div',
         { class: 'head' },
         h('span', null, 'Your browser'),
-        h('span', { class: 'state' }, !on ? 'The AI only reads and points' : live ? 'The AI is using it' : hands.length ? 'Last used ' + ago(hands[0].at) : 'The AI can open, click and type'),
+        h('span', { class: 'state', 'aria-live': 'polite' }, live ? agents.size + (agents.size === 1 ? ' agent active' : ' agents active') : !on ? 'Read only' : hands.length ? 'Last used ' + ago(hands[0].at) : 'Ready'),
         h('button', { class: 'opt live', title: 'Pop out live view: a small window that stays on top and shows the tab the AI is working in', onclick: () => api.send('agent:pip') }, liveIcon(), 'Live view'),
         h('button', { class: 'opt' + (on ? ' sel' : ''), title: on ? 'Stop the AI opening, clicking and typing in tabs (Pause does this from any app)' : 'Let the AI open, click and type in tabs', onclick: () => api.send('settings:set', { claudeHands: !on }) }, on ? 'On' : 'Off'),
       ),
+      slow && h('div', { class: 'step-help', role: 'status' },
+        h('span', null, (slow.agentLabel || 'Agent') + ' · 30s+ on this step. Check for a prompt before retrying.'),
+        slow.id && h('button', { class: 'opt', onclick: () => api.send('tab:activate', slow.id) }, 'View tab'),
+        h('button', { class: 'opt', title: 'Stop all browser agents and turn off browser actions', onclick: () => api.send('claude:halt') }, 'Stop all')),
       ...hands.map((x) =>
         h(
           'button',
           { class: 'did' + (x.live ? ' now' : '') + (x.error ? ' bad' : ''), title: x.error || x.url || '', onclick: () => x.id && api.send('tab:activate', x.id) },
+          x.agentLabel && h('span', { class: 'agent-name', style: '--agent-color:' + x.color, title: x.agentLabel }, x.agentLabel),
           h('span', { class: 'verb' }, x.verb),
           h('span', { class: 'what' }, place(x) || ''),
-          h('span', { class: 'how' }, x.live ? 'now' : x.error ? (x.off ? 'off limits' : 'could not') : x.how || ago(x.at)),
+          h('span', { class: 'how' }, x.cancelled ? 'stopped' : x.live ? (x.slow ? '30s+' : 'now') : x.error ? (x.off ? 'off limits' : 'could not') : x.how || ago(x.at)),
           // a money or password site Claude was kept from: Sean can let it in, for good (Look > nothing else changes)
           // a folder Claude was not allowed to save into: Sean can allow it (Downloads\Claude is allowed already)
           x.dir && !(S.settings.claudeSaveDirs || []).includes(x.dir) ? h('span', { class: 'opt', role: 'button', title: 'Let Claude save pictures into ' + x.dir, onclick: (e) => (e.stopPropagation(), api.send('claude:savedir', x.dir), handsDraw()) }, 'Allow folder') : null,
@@ -6409,6 +6456,7 @@ function buildLook() {
     const isClear = S.settings.material === 'clear';
     strength.seeLine.classList.toggle('dim', !isClear);
     strength.seeInput.disabled = !isClear;
+    strength.seeLabel.textContent = isClear ? 'Clarity ' + (S.settings.see ?? 70) + '%' : 'Clear only';
     if (document.activeElement !== strength.seeInput) strength.seeInput.value = String(S.settings.see ?? 70);
     if (strength.syncMats) strength.syncMats();
     siteLookSeg.show(effectiveSiteLook(S.settings));
@@ -6496,7 +6544,9 @@ function buildLook() {
   see.style.background = 'linear-gradient(to right, var(--a), color-mix(in oklch, var(--b) 22%, transparent))';
   see.addEventListener('input', () => set({ see: +see.value }));
   strength.seeInput = see;
-  strength.seeLine = h('div', { class: 'line' + (S.settings.material !== 'clear' ? ' dim' : ''), title: 'Clear surface: balance desktop blur with your theme colour' }, h('label', null, 'Clarity'), see);
+  strength.seeLabel = h('label', null, s.material === 'clear' ? 'Clarity ' + see.value + '%' : 'Clear only');
+  see.setAttribute('aria-label', 'Clear surface clarity');
+  strength.seeLine = h('div', { class: 'line' + (S.settings.material !== 'clear' ? ' dim' : ''), title: 'Clear surface: balance desktop blur with your theme colour' }, strength.seeLabel, see);
   // Gradient: none, to the ground drifting through the look's other colours (applyLook, paintWash). The strip shows the drift.
   const grad = h('input', { type: 'range', class: 'plain', min: '0', max: '100', step: '1', value: String(s.gradient || 0) });
   function paintGrad() {
@@ -6587,9 +6637,12 @@ const TONES = [['a', 'Ground', '--a'], ['b', 'Ink', '--b'], ['c', 'Accent', '--c
 function toneNow(v) {
   return document.documentElement.style.getPropertyValue(v).trim() || `var(${v})`;
 }
+const adjustedColors = new Map();
 function cssHex(css) {
   // A plain hex is itself. The colour pad sets one every frame of a drag, and the probe below costs a style pass.
   if (/^#[0-9a-f]{6}$/i.test(css)) return css.toLowerCase();
+  const fixed = !css.includes('var(') && css.startsWith('oklch(from #');
+  if (fixed && adjustedColors.has(css)) return adjustedColors.get(css);
   const probe = h('i', { style: `color:${css};display:none` });
   document.body.append(probe);
   const resolved = getComputedStyle(probe).color;
@@ -6597,7 +6650,12 @@ function cssHex(css) {
   const x = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
   x.fillStyle = resolved;
   x.fillRect(0, 0, 1, 1);
-  return '#' + [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  const result = '#' + [...x.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  if (fixed) {
+    if (adjustedColors.size >= 256) adjustedColors.clear();
+    adjustedColors.set(css, result);
+  }
+  return result;
 }
 function toneEditor(set) {
   let open = '';
@@ -7366,12 +7424,58 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     presets,
   );
   const perms = Object.keys(S.settings.perms || {});
+  const copies = h('div', { class: 'session-copies', hidden: true });
+  const report = h('div', { class: 'perf-report', hidden: true, 'aria-live': 'polite' });
+  const showCopies = async () => {
+    const rows = await api.invoke('session:copies');
+    copies.hidden = false;
+    copies.replaceChildren(...rows.map(item => h('div', { class: 'session-row' },
+      h('span', null, new Date(item.at).toLocaleString()),
+      h('span', null, item.tabs + ' tabs · ' + item.windows + ' windows'),
+      btn('Open copy', () => api.send('session:restore', item.at), 'Open in separate windows'))));
+    if (!rows.length) copies.textContent = 'No saved copies yet.';
+    else copies.append(btn('Clear copies', async e => {
+      const b = e.currentTarget;
+      if (!b.dataset.confirm) {
+        b.dataset.confirm = 'yes';
+        b.textContent = 'Confirm clear';
+        return;
+      }
+      await api.invoke('session:copies', 'clear');
+      copies.textContent = 'Copies cleared.';
+    }));
+  };
+  const measure = async e => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    report.hidden = false;
+    report.textContent = 'Sampling browser processes…';
+    try {
+      const { rows, timings, stalls } = await api.invoke('browser:performance');
+      const line = (name, cpu, memory) => h('div', { class: 'perf-line' },
+        h('span', { title: name }, name), h('span', null, cpu), h('span', null, memory));
+      report.replaceChildren(
+        h('b', null, 'Processes · ' + new Date().toLocaleTimeString()),
+        line('Shared processes counted once', 'CPU', 'Memory'),
+        ...rows.map(m => line(m.name + ' (' + m.pid + ')', m.cpu.toFixed(1) + '%', m.mb + ' MiB')),
+        h('b', null, 'Slowest recent appearance updates · last 5 min'),
+        ...timings.map(t => line(t.name, t.look, t.failed ? 'Incomplete' : t.ms + ' ms')),
+        !timings.length && h('span', null, 'No recent updates.'),
+        h('b', null, 'Recent browser stalls · UTC'),
+        ...stalls.map(s => h('div', null, s)), !stalls.length && h('span', null, 'No stalls recorded this run.'));
+    } catch { report.textContent = 'Could not measure performance. Try again.'; }
+    finally { b.disabled = false; }
+  };
   const groups = [
     ['general', 'General', [
       row('Search with', 'Where words typed in the bar go.', seg('search', Object.entries(ENGINES))),
       row('On startup', 'Reopen the tabs from last time, or start on a fresh home.',
         seg('restoreSession', [[true, 'Last session'], [false, 'Fresh home']]),
-        btn('Restore now', (e) => (api.send('session:restore'), (e.currentTarget.textContent = 'Restored')), 'Brings back the tabs from last time, now')),
+        !S.private && btn('Restore now', () => api.send('session:restore'), 'Open the last session in separate windows')),
+      !S.private && row('Session recovery', 'Up to eight recent copies of normal windows, including tab addresses and layouts. Opening a copy keeps current tabs.', btn('View copies', () => copies.hidden ? showCopies() : (copies.hidden = true))),
+      copies,
+      row('Performance', 'Measure CPU and memory for one second. See recent tint delays and browser stalls.', btn('Measure', measure)),
+      report,
       row('Sounds', 'Made by Kani itself: tabs, tiles, panels, sent mail, and a note for every look.', seg('sound', [[0, 'Off'], [25, 'Quiet'], [60, 'Normal'], [100, 'Loud']])),
       row('Link previews', 'Rest on a link to see its page beside it. On hover after a moment; Hold key only while the key is down.', peekMode, peekKey),
       row('Hover hints', 'Where the little hint appears when you point at a button.', seg('tipWhere', [['button', 'Under the button'], ['center', 'Middle of the monitor']])),
@@ -8129,6 +8233,11 @@ api.on('cmd', (name, a) => {
     chatask: () => claudeAsk(a || ''),
     chatpick: () => claudePick(a || {}),
     chatpop: () => claudePop(a),
+    'ai-prompt-close': () => {
+      $('#ai-prompt').hidden = true;
+      document.documentElement.classList.remove('ai-prompting');
+      sendRects();
+    },
     'ai-prompt': () => {
       const box = $('#ai-prompt');
       if (!box) return;

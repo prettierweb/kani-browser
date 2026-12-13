@@ -85,7 +85,14 @@ function controls() {
     if (tag === 'A' || role === 'link') return 'link';
     return 'button';
   };
-  const all = every(ACT).filter((e) => !e.disabled && e.getAttribute('aria-disabled') !== 'true' && target(e));
+  const candidates = every(ACT);
+  const embedded = every('iframe').filter(shown);
+  // contentDocument is available only where the page itself can access the frame.
+  for (const frame of embedded.slice(0, 16)) {
+    const doc = frame.contentDocument;
+    if (doc) for (const el of doc.querySelectorAll(ACT)) candidates.push(el);
+  }
+  const all = candidates.filter((e) => !e.disabled && e.getAttribute('aria-disabled') !== 'true' && target(e));
   // a span inside a button is the same press as the button: keep the outer one (fields always stay)
   const set = new Set(all);
   const list = all.filter((e) => {
@@ -94,6 +101,10 @@ function controls() {
     return true;
   }).slice(0, 300);
   const map = (window.__kaniMap = window.__kaniMap || new Map());
+  for (const [id, el] of map) {
+    const doc = el.ownerDocument;
+    if (!el.isConnected || (doc !== document && doc.defaultView?.frameElement?.contentDocument !== doc)) map.delete(id);
+  }
   let seq = window.__kaniSeq || 0;
   const items = list.map((e) => {
     let id = Number(e.getAttribute('data-kani-id')) || 0;
@@ -105,6 +116,12 @@ function controls() {
     const r = target(e).getBoundingClientRect();
     const k = kind(e);
     const it = { n: id, kind: k, name: name(e), where: r.bottom < 0 ? 'above' : r.top > innerHeight ? 'below' : '' };
+    if (e.ownerDocument !== document) {
+      const frame = e.ownerDocument.defaultView.frameElement;
+      const box = frame.getBoundingClientRect();
+      it.frame = (frame.title || frame.name || 'frame').slice(0, 80);
+      it.where = box.bottom < 0 || r.bottom < 0 ? 'above' : box.top > innerHeight || r.top > frame.clientHeight ? 'below' : '';
+    }
     if (k === 'checkbox' || k === 'radio') it.checked = !!e.checked;
     else if (e.getAttribute('aria-checked')) it.checked = e.getAttribute('aria-checked') === 'true';
     if (k === 'text field' || k === 'big text field' || k === 'choice field') {
@@ -142,8 +159,8 @@ function controls() {
   });
   window.__kaniSeq = seq;
   // forms from another site sit in frames Kani cannot reach into: name them so Claude can open them on their own
-  const frames = every('iframe[src]')
-    .filter((f) => shown(f) && f.getBoundingClientRect().width > 250 && f.getBoundingClientRect().height > 150)
+  const frames = embedded
+    .filter((f) => !f.contentDocument && f.getBoundingClientRect().width > 250 && f.getBoundingClientRect().height > 150)
     .map((f) => f.src)
     .filter((s) => /^https?:/.test(s))
     .slice(0, 4);
@@ -162,8 +179,11 @@ function locate(n) {
     return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && st.display !== 'none' && +st.opacity > 0.05;
   };
   const at = shown(e) ? e : (e.labels && e.labels[0]) || e.parentElement;
+  const doc = e.ownerDocument;
+  const frame = doc === document ? null : doc.defaultView?.frameElement;
+  if (doc !== document && (!frame?.isConnected || frame.contentDocument !== doc)) return { error: 'gone' };
   let r = at.getBoundingClientRect();
-  if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+  if (frame || r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
     at.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     r = at.getBoundingClientRect();
   }
@@ -173,7 +193,14 @@ function locate(n) {
   // Inside open shadow roots the document only names the outermost host: asked on down to the thing itself, and
   // "is this inside that" follows the page as drawn (out of a root to its host, from a slotted part to its slot).
   // Without both, everything in a root looked covered by its own host.
-  let hit = document.elementFromPoint(x, y);
+  let hit = doc.elementFromPoint(x, y);
+  const box = frame?.getBoundingClientRect();
+  const sx = frame ? box.width / frame.offsetWidth : 1;
+  const sy = frame ? box.height / frame.offsetHeight : 1;
+  const dx = frame ? box.left + frame.clientLeft * sx : 0;
+  const dy = frame ? box.top + frame.clientTop * sy : 0;
+  if (frame && (!hit || document.elementFromPoint(dx + x * sx, dy + y * sy) !== frame))
+    return { error: 'The embedded control is covered or outside the page.' };
   for (let i = 0; hit && hit.shadowRoot && i < 20; i++) {
     const inner = hit.shadowRoot.elementFromPoint(x, y);
     if (!inner || inner === hit) break;
@@ -195,12 +222,12 @@ function locate(n) {
   const submits = tag === 'BUTTON' ? (type || 'submit') === 'submit' && !!form : tag === 'INPUT' && (type === 'submit' || type === 'image');
   const risky = !field && (WORDS.test(label) || (submits && !searchy(form)));
   return {
-    x,
-    y,
+    x: dx + x * sx,
+    y: dy + y * sy,
     w: innerWidth,
     h: innerHeight,
     // the thing's own box on screen, for the live view's ring round it (main.js agentPip)
-    rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+    rect: { x: dx + r.left * sx, y: dy + r.top * sy, w: r.width * sx, h: r.height * sy },
     label,
     tag,
     field,

@@ -242,7 +242,7 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
 {
   const sl = read('sitelook.js');
   if (/sweep\(qd\.length > \d+ \? qd\.slice\(/.test(sl)) bad('sitelook.js later()', 'queue over the cap is sliced away');
-  else if (/for \(const n of qd\.splice\(\d+\)\) K\.queue\.add\(n\)/.test(sl)) ok('sitelook.js later(): parts over the per-frame cap wait for the next frame');
+  else if (/for \(const n of K\.queue\)\s*\{\s*K\.queue\.delete\(n\);[^}]+qd\.length >= 80\) break;\s*\}\s*if \(K\.queue\.size\) later\(\)/.test(sl)) ok('sitelook.js later(): parts over the per-frame cap wait for the next frame');
   else bad('sitelook.js later()', 'the carry-over of parts over the cap was not found');
 }
 

@@ -155,6 +155,7 @@ const reopenLast = () => reopen(closed.pop());
 // Downloads: the list you see, newest first, and the ones still running.
 let dls = [];
 const dlLive = new Map();
+const downloadOwner = new WeakMap();
 let saved = {}; // state.json as it was at start-up
 // The first window has painted (or 1.5 s went by with none, e.g. only an app's window opened): heavy start-up work
 // that the window does not need, the ad-block engine's lists first, waits for this.
@@ -234,6 +235,9 @@ const ctxOf = (wc) => [...wins].find((w) => !w.win.isDestroyed() && w.win.webCon
 /* ---------- files ---------- */
 
 const file = (name) => path.join(app.getPath('userData'), name);
+const sessions = require('./session-store');
+const videoWatch = require('./video-watch');
+let recovery;
 const readJson = (name, fallback) => {
   try {
     return JSON.parse(fs.readFileSync(file(name), 'utf8'));
@@ -276,7 +280,7 @@ const winState = () => ({
   bounds: win.isMaximized() || win.isMinimized() ? win.getNormalBounds() : win.getBounds(),
   max: win.isMaximized(),
   ws: wsNow(),
-  active: order.indexOf(activeId),
+  active: order.filter(id => tabs.get(id).url).indexOf(activeId),
   // Where the in-window PiP pane was last put: the next run opens it in the same place.
   pipBox: here.pipBox ? { ...here.pipBox } : undefined,
   tabs: order.map((id) => tabs.get(id)).filter((t) => t.url).map((t) => ({ url: t.url, title: t.title, group: t.group, color: t.color || undefined, ws: t.ws && t.ws !== 'main' ? t.ws : undefined, pin: t.pin || undefined })),
@@ -293,7 +297,14 @@ const stateNow = () => {
   if (!all.length) return { ...saved, settings };
   return { settings, ...(all[0] || {}), more: all.slice(1) };
 };
-const saveState = () => !quitting && saveSoon('state.json', stateNow);
+function saveState() {
+  if (SHOT || quitting || !recovery) return;
+  clearTimeout(timers['state.json']);
+  timers['state.json'] = setTimeout(() => {
+    const failed = e => troubleNote('Session save failed: ' + e.code);
+    try { recovery.save(stateNow(), false, failed); } catch (e) { failed(e); }
+  }, 400);
+}
 // Closing the last window writes the file at once. Kani may live on in the tray after that (or with only app windows
 // open), so what was written is also what the next browser window opens with (ensureMain) and what later saves keep
 // while there is no window. It used to mark the app as quitting for good: brought back from the tray, Kani opened
@@ -303,8 +314,8 @@ function saveNow() {
   saved = stateNow();
   if (SHOT) return;
   try {
-    fs.writeFileSync(file('state.json'), JSON.stringify(saved));
-  } catch {}
+    recovery.save(saved, true);
+  } catch (e) { troubleNote('Session save failed: ' + e.code); }
 }
 // Really quitting (the tray's Quit Kani, Windows shutting down): every window's tabs are written while the windows
 // are all still there, then nothing more is, or each window closing in turn would write the file without itself.
@@ -1075,6 +1086,8 @@ function dragIcon(file) {
 // and nothing loaded from the internet: remote pictures are how senders see that you opened it, so they wait
 // until you ask (?img=1). The UI never gets the message's code, only the key.
 const mailPages = new Map();
+const mailHasRemotePictures = (html) =>
+  /<(?:img|source)\b[^>]*\s(?:src|srcset)\s*=\s*["']?\s*https?:|(?:\sbackground\s*=\s*|url\(\s*)["']?https?:/i.test(html || '');
 const mailSaved = new Set();
 function mailPage(html) {
   const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -1100,7 +1113,7 @@ const mailCalm = (html) => html.replace(/(\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (
   return pre + v[0] + calm + v[0];
 });
 function mailStyle(orig) {
-  const base = `img{max-width:100%;height:auto}img:not([src]),img[src=""]{display:none}table{max-width:100%}::-webkit-scrollbar{width:8px;height:8px}`;
+  const base = `img{max-width:100%;height:auto}img:not([src]):not([srcset]):not(picture img),img[src=""]:not([srcset]):not(picture img){display:none}table{max-width:100%}::-webkit-scrollbar{width:8px;height:8px}`;
   const font = `font:14.5px/1.6 'Segoe UI Variable Text','Segoe UI',Arial,sans-serif;overflow-wrap:anywhere`;
   if (orig) return `html{background:#fff;color:#1b1b1f;color-scheme:light}body{margin:18px 22px;${font}}a{color:#0b57d0}blockquote{margin:0 0 0 .8em;padding-left:.8em;border-left:2px solid rgba(0,0,0,.2);color:rgba(27,27,31,.72)}::-webkit-scrollbar-thumb{background:rgba(0,0,0,.22);border-radius:99px}` + base;
   const hex = (x, d) => (/^#[0-9a-f]{6}$/i.test(x || '') ? x : d);
@@ -1112,12 +1125,12 @@ function mailStyle(orig) {
   const ground = `color-mix(in oklch,${a} 94%,${b})`;
   const line = `color-mix(in oklch,${b} 22%,transparent)`;
   return `@layer kani{body{${font}}blockquote{margin:0 0 0 .8em;padding-left:.8em;border-left:2px solid ${line};opacity:.78}`
-    + `html,body,body *,body *::before,body *::after{color:${b} !important;background-color:transparent !important;background-image:none !important;border-color:${line} !important;text-shadow:none !important;box-shadow:none !important;-webkit-text-fill-color:currentcolor !important;text-decoration-color:currentcolor !important}`
+    + `html,body,body *,body *::before,body *::after{color:${b} !important;background-color:transparent !important;border-color:${line} !important;text-shadow:none !important;box-shadow:none !important;-webkit-text-fill-color:currentcolor !important;text-decoration-color:currentcolor !important}`
     + `html{background-color:${ground} !important;color-scheme:${dark ? 'dark' : 'light'}}body{margin:0 !important;padding:20px 24px 28px !important}`
     + `a[href],a[href] *{color:${c} !important;text-decoration:underline !important;text-underline-offset:2px}}`
     + `::selection{background:${c};color:${a}}::-webkit-scrollbar-thumb{background:${line};border-radius:99px}` + base;
 }
-// Strip 1x1 / 0x0 open-tracking pixels and known email tracker URLs so real images can auto-load without leaking opens.
+// Strip 1x1 / 0x0 open-tracking pixels and known email tracker URLs to reduce tracking. Other images can still reveal opens.
 const MAIL_TRACKER_URL = /(\/wf\/open|\/track\/open|\/o\/eJ|\/beacon\/|open\.gif|pixel\.gif|t\.gif|mailtrack\.io|sendgrid\.net\/wf\/open|mandrillapp\.com\/track\/open|postmarkapp\.com\/open|list-manage\.com\/track\/open|hubspotlinks|mailgun\.org\/o\/|klaviyo\.com\/tr\/|brevo\.com\/tr\/)/i;
 const mailStripTrackers = (html) =>
   String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
@@ -1165,7 +1178,7 @@ async function mailOp(op) {
   const r = await mail(op);
   if (!r || !op) return r;
   if (op.do === 'read' && !r.error) {
-    r.remote = /<img[^>]+src\s*=\s*["']?https?:/i.test(r.html || '');
+    r.remote = mailHasRemotePictures(r.html);
     r.page = r.html ? mailPage(r.html) : '';
     delete r.html;
   }
@@ -1320,7 +1333,7 @@ ipcMain.on('page:early', (e, href) => {
   if (!(t && !t.app && e.senderFrame && !e.senderFrame.parent && isWeb(url) && lookOf(url) === 'tint')) return (e.returnValue = false);
   // the tint itself and the look, so the page can put it on in its first frame (tab-preload.js); ground: what the
   // page's first paint stands on while it waits, the very colour the tint then gives it
-  const pal = lookPal();
+  const pal = lookPal(t.w);
   e.returnValue = { src: sitelook.source(), pal, ground: sitelook.ground(pal) };
 });
 // Shields: the number a page's fingerprint noise is made from (harden.js key, tab-preload.js farble). 0, no noise,
@@ -2330,11 +2343,12 @@ function setCompact(on) {
 
 /* ---------- state out ---------- */
 
-function shownIds() {
-  const t = tabs.get(activeId);
+function shownIds(owner = here) {
+  const id = owner === here ? activeId : owner.activeId;
+  const t = tabs.get(id);
   if (!t) return [];
-  if (!t.group) return [activeId];
-  return order.filter((id) => tabs.get(id).group === t.group);
+  if (!t.group) return [id];
+  return (owner === here ? order : owner.order).filter((key) => tabs.get(key).group === t.group);
 }
 
 function snapshot() {
@@ -2432,10 +2446,11 @@ function askAiWorkspace(client, url) {
   const timer = setTimeout(() => {
     if (aiPromptWait && aiPromptWait.resolve === resolve) {
       aiPromptWait = null;
-      resolve('here');
+      if (!w.win.isDestroyed()) w.win.webContents.send('cmd', 'ai-prompt-close');
+      resolve('cancel');
     }
   }, 45000);
-  aiPromptWait = { resolve, timer, promise };
+  aiPromptWait = { resolve, timer, promise, w };
   w.win.webContents.send('cmd', 'ai-prompt', { client: String(client || 'AI agent'), url: String(url || '').slice(0, 120) });
   return promise;
 }
@@ -2452,6 +2467,16 @@ function cmd(name, a) {
 }
 
 /* ---------- views ---------- */
+
+// A pending container setup must never replay the first URL over a newer address.
+function startTabLoad(t, box, start) {
+  if (!box || !box.proxy) return start();
+  const url = t.url;
+  const wc = t.view.webContents;
+  box.ready.then(() => {
+    if (live(t) && t.view.webContents === wc && t.url === url && !t.lazy) start();
+  });
+}
 
 function layoutViews() {
   if (!win || win.isDestroyed()) return;
@@ -2483,20 +2508,28 @@ function layoutViews() {
       t.lazy = false;
       const b = boxOfTab(t);
       const start = () => (t.asleep ? wake(t) : t.view.webContents.loadURL(t.url).catch(() => {}));
-      if (b && b.proxy) b.ready.then(() => live(t) && start());
-      else start();
+      startTabLoad(t, b, start);
     }
+    const becameVisible = wanted && !t.view.getVisible();
+    if (becameVisible) t.view.setVisible(true);
     if (wanted) {
       t.usedAt = Date.now();
       if (t.bgHold) {
         t.bgHold = false;
-        t.view.webContents.setAudioMuted(!!t.muted);
-        t.view.webContents.executeJavaScript("(() => { const held = [...document.querySelectorAll('video[data-__khold],audio[data-__khold]')]; held.forEach(m => { delete m.dataset.__khold; m.play().catch(() => {}); }); setTimeout(() => held.forEach(m => { if (m.paused && !m.ended) m.play().catch(() => {}); }), 180); })()").catch(() => {});
+        t.view.webContents.setAudioMuted(!!SHOT || !!t.muted);
+        t.view.webContents.executeJavaScript("document.querySelectorAll('video[data-__khold],audio[data-__khold]').forEach(m => { delete m.dataset.__khold; if (m.paused && !m.ended) m.play().catch(() => {}); })").catch(() => {});
       }
     }
     // Show the active view immediately; tab-preload.js already paints the Look ground at document_start so there is no white flash.
     const visible = wanted;
-    t.view.setVisible(visible);
+    if (!visible) {
+      t.view.setVisible(false);
+      if (t.watchTimer) {
+        clearTimeout(t.watchTimer);
+        t.watchTimer = null;
+      }
+    }
+    if (becameVisible && t.watchId) videoWatch.watch(t);
     const fs_ = htmlFullscreen && id === activeId;
     // Split (Ctrl+Shift+M): the page keeps the left part, its phone twin stands in the right part.
     const sp = t.twin && wanted && !fs_ ? twinPlace(t, r) : null;
@@ -2519,15 +2552,17 @@ function layoutViews() {
   }
 }
 
-async function capture(id) {
+async function capture(id, thumbnailOnly = false) {
   const t = tabs.get(id);
-  if (!t || !t.url || t.app || cover || !shownIds().includes(id)) return null;
+  if (!t || !t.url || t.app || !wins.has(t.w) || (t.w === here ? cover : t.w.cover) || !shownIds(t.w).includes(id)) return null;
+  const url = t.url;
   try {
     const img = await Promise.race([t.view.webContents.capturePage(), new Promise((r) => setTimeout(() => r(null), 500))]);
-    if (!img || img.isEmpty()) return null;
+    if (!img || img.isEmpty() || tabs.get(id) !== t || t.url !== url) return null;
     const small = img.resize({ width: Math.min(1280, img.getSize().width), quality: 'best' }).toJPEG(82);
     t.snap = 'data:image/jpeg;base64,' + small.toString('base64');
     if (!t.w.private) saveShot(t.url, small);
+    if (thumbnailOnly) return t.snap;
     // A see-through page (Clear, Planet) keeps its clear ground in the picture that stands in for it while Kani draws
     // over the pages; a JPEG has no clear, so the page turned into a solid block whenever a panel or menu moved.
     if (seeThrough() && lookOf(t.url) === 'tint') return 'data:image/png;base64,' + img.toPNG().toString('base64');
@@ -2595,12 +2630,13 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   const on = (ev, fn) => wc.on(ev, (...a) => (t.asleep || !wins.has(t.w) ? undefined : (enter(t.w), fn(...a))));
   const sync = () => {
     t.url = wc.getURL();
+    videoWatch.watch(t);
     visit(t.url, '');
     push();
   };
   on('media-started-playing', () => {
     if (!t.bgHold) return;
-    wc.executeJavaScript("document.querySelectorAll('video,audio').forEach(m=>{if(!m.paused){m.dataset.__khold='1';m.pause();}})").catch(() => {});
+    wc.executeJavaScript("document.querySelectorAll('video,audio').forEach(m=>{if(!m.paused && m.readyState >= 2){m.dataset.__khold='1';m.pause();}})").catch(() => {});
   });
   on('did-navigate', () => {
     t.toldDark = false;
@@ -2674,7 +2710,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   let pfTimer = null;
   on('update-target-url', (_e, url) => {
     clearTimeout(pfTimer);
-    if (!url || !/^https:\/\//.test(url) || pf.includes(url)) return;
+    if (!url || !/^https:\/\//.test(url) || pf.includes(url) || videoWatch.videoId(url)) return;
     pfTimer = setTimeout(() => {
       if (wc.isDestroyed() || url === wc.getURL() || pf.includes(url)) return;
       pf.push(url);
@@ -2710,7 +2746,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   // is tinted when it has loaded, not at the next look switch.
   on('did-frame-finish-load', (_e, isMain, pid, rid) => {
     if (isMain || t.app || lookOf(wc.getURL()) !== 'tint') return;
-    sitelook.frame(wc, webFrameMain.fromId(pid, rid), lookPal());
+    sitelook.frame(wc, webFrameMain.fromId(pid, rid), lookPal(t.w));
   });
   on('dom-ready', () => wc.insertCSS(SCROLLBAR, { cssOrigin: 'user' }).catch(() => {}));
   on('dom-ready', () => wc.send('page:scroll', settings.scrollSpeed || 1));
@@ -2718,9 +2754,16 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   on('dom-ready', () => sendPeekConfig(wc));
   on('did-stop-loading', () => {
     t.loading = false;
+    if (t.watchId) videoWatch.watch(t);
     push();
-    setTimeout(() => (enter(t.w), capture(id)), 600);
-    setTimeout(() => keepWords(t), 1800);
+    clearTimeout(t.thumbnailTimer);
+    clearTimeout(t.indexTimer);
+    t.thumbnailTimer = setTimeout(() => {
+      if (live(t) && !t.loading && !t.lazy && !t.w.win.isDestroyed() && !t.w.win.isMinimized()) capture(id, true);
+    }, 600);
+    t.indexTimer = setTimeout(() => {
+      if (!t.loading && !t.lazy && tabs.get(id) === t) keepWords(t);
+    }, 1800);
     // what language the page is in, so one in another language can offer Translate
     if (isWeb(t.url) && !t.tr) Tr.pageLang(wc).then((l) => { if (l !== t.lang) (t.lang = l, push()); });
   });
@@ -2815,8 +2858,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   if (url && !t.lazy && !app && !adopt) {
     const loadTarget = md.isMdFileUrl(url) ? md.fromFileUrl(url) : url;
     const start = () => wc.loadURL(loadTarget, load || {}).catch(() => {});
-    if (box && box.proxy) box.ready.then(() => !wc.isDestroyed() && start());
-    else start();
+    startTabLoad(t, box, start);
   }
   if (activate) activate_(id);
   else push();
@@ -3543,8 +3585,7 @@ function loadRestored(list) {
       t.lazy = false;
       const b = boxOfTab(t);
       const start = () => live(t) && t.view.webContents.loadURL(t.url).catch(() => {});
-      if (b && b.proxy) b.ready.then(start);
-      else start();
+      startTabLoad(t, b, start);
       push(); // the strip no longer shows it as asleep
     }
     setTimeout(next, 400);
@@ -4583,24 +4624,25 @@ const lookOf = (url) => ((settings.looks || {})[hostOf(url)]) || allLook();
 const darkFirst = (p) => { const v = sitelook.palette(p, false); const l = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return l(v.a) > l(v.b); };
 // The colours as the UI shows them (hue shift, strength, swap and Planet's dark ground already applied), else
 // worked out here from the saved look before the UI has said.
-const lookPal = () => {
+const lookPal = (owner = here) => {
   const t = uiLook && uiLook.tones;
   const night = settings.material === 'planet' || settings.material === 'wild';
   const p = t && t.a && t.b ? sitelook.palette(t, false, seeThrough()) : sitelook.palette(curPal(), (night && darkFirst(curPal())) !== !!settings.swap, seeThrough());
-  return settings.material === 'clear' && glass ? { ...p, glass } : p;
+  const sample = glassByWindow.get(owner);
+  return settings.material === 'clear' && sample ? { ...p, glass: sample.color } : p;
 };
 // Clear: the colour the glass really has on screen (the desktop blurred by Windows, plus the look's wash) can not be
 // worked out, so it is read: a small copy of the screen, and the commonest colour inside the window. A page's
 // pinned bars take it, so a bar is the same glass as the page around it and not a block of another colour.
-let glass = null;
+let glassByWindow = new WeakMap();
 let glassTimer = null;
 // Clear's dense panes (Kani's menus, pickers, the small corner sheets, and a site's own pop-outs in sitelook.js) are
 // one tone: the glass as read, pulled halfway to the look's ground (sitelook.dense). Until 12-05 Kani's own were the
 // bare ground, near black with a dark look: a black box on tinted glass. The UI and the menu are told when it changes.
-const glassTone = () => (settings.material === 'clear' && glass ? sitelook.dense(lookPal()) : null);
+const glassTone = (owner = here) => settings.material === 'clear' && glassByWindow.has(owner) ? sitelook.dense(lookPal(owner)) : null;
 let toneTold = null;
-function tellTone() {
-  const tone = glassTone();
+function tellTone(owner = here) {
+  const tone = glassTone(owner);
   if (tone === toneTold) return;
   toneTold = tone;
   menu.setTone(tone);
@@ -4610,14 +4652,17 @@ function tellTone() {
 let glassGen = 0;
 const readGlass = (ms = 450) => {
   clearTimeout(glassTimer);
-  glassTimer = setTimeout(() => readGlassNow().catch(() => {}), ms);
+  if (settings.material !== 'clear') return;
+  glassTimer = setTimeout(() => {
+    const owner = [...wins].find(w => !w.win.isDestroyed() && w.win.isFocused()) || (SHOT && here);
+    if (owner) readGlassNow(owner).catch(() => {});
+  }, ms);
 };
 // The glass is not one colour: it follows what is behind the window. So besides the commonest colour, a coarse map
 // of it is kept (GW x GH cells over the window): each cell is the average of its pixels that look like glass, cells
 // under pictures, words or the page's own bars are filled in from their neighbours. Bars are painted with the map.
 const GW = 24;
 const GH = 14;
-let glassMap = null;
 // The screen is read by a page that is never shown (ui/glass-read.html), where Chromium captures on its own threads:
 // desktopCapturer.getSources held Kani's main process 0.4 to 0.7 s per read (measured 11-25), and reads come on every
 // focus, move, resize and tinted page load, so the whole window stopped answering for that long each time.
@@ -4639,13 +4684,13 @@ function glassReader() {
 }
 // The part of the screen under the box (window points, the window's own display), about 1/k of its pixels, RGBA:
 // { w, h, px, ox, oy, fx, fy }, where (ox, oy) is the box's corner in the picture and fx, fy picture pixels per point.
-async function readScreen(box, k) {
+async function readScreen(box, k, sourceWindow) {
   const ds = screen.getAllDisplays().map((x) => screen.dipToScreenRect(null, x.bounds));
   const ux = Math.min(...ds.map((r) => r.x));
   const uy = Math.min(...ds.map((r) => r.y));
   const uw = Math.max(...ds.map((r) => r.x + r.width)) - ux;
   const uh = Math.max(...ds.map((r) => r.y + r.height)) - uy;
-  const p = screen.dipToScreenRect(win, box);
+  const p = screen.dipToScreenRect(sourceWindow, box);
   const x0 = Math.max(p.x, ux);
   const y0 = Math.max(p.y, uy);
   const x1 = Math.min(p.x + p.width, ux + uw);
@@ -4662,28 +4707,37 @@ async function readScreen(box, k) {
   return { ...r, ox: (p.x - x0) * sx, oy: (p.y - y0) * sy, fx: (sx * p.width) / box.width, fy: (sy * p.height) / box.height };
 }
 let glassBusy = false;
-async function readGlassNow() {
+async function readGlassNow(owner) {
   if (glassBusy) return readGlass(); // one read at a time; this one comes again once the last is done
   glassBusy = true;
   try {
-    await readGlassOnce();
+    await readGlassOnce(owner);
   } finally {
     glassBusy = false;
   }
 }
-async function readGlassOnce() {
+async function readGlassOnce(owner) {
   const gen = glassGen;
+  const win = owner.win;
+  const selected = owner === here ? activeId : owner.activeId;
   if (settings.material !== 'clear' || process.platform !== 'win32' || (SHOT && !ONSCREEN)) return;
   if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized() || !(win.isFocused() || SHOT)) return;
-  const visIds = shownIds();
+  const visIds = shownIds(owner);
   const anyTinted = visIds.some((id) => {
     const s = tabs.get(id);
     return s && !s.app && lookOf(s.url) === 'tint';
   });
-  const activeTab = tabs.get(activeId);
+  const activeTab = tabs.get(selected);
   if (activeTab && !activeTab.app && !anyTinted) return; // untinted page(s): their own white, not the glass
   const k = 4;
   const wb = win.getContentBounds();
+  const current = () => {
+    if (gen !== glassGen || settings.material !== 'clear' || win.isDestroyed() || (!SHOT && !win.isFocused())) return false;
+    const ids = shownIds(owner);
+    if (ids.length !== visIds.length || ids.some((id, i) => id !== visIds[i])) return false;
+    const now = win.getContentBounds();
+    return ['x', 'y', 'width', 'height'].every(key => now[key] === wb[key]);
+  };
   // where the pages' bars are now: they are our own paint, not the glass
   const bars = [];
   let top = 90; // where pages begin, below Kani's own bar
@@ -4694,11 +4748,11 @@ async function readGlassOnce() {
     top = Math.min(top, Math.max(0, vb.y));
     const z = s.view.webContents.getZoomFactor() || 1;
     const list = await inTime(sitelook.bars(s.view.webContents), 800);
-    if (gen !== glassGen || settings.material !== 'clear') return;
+    if (!current()) return;
     for (const r of list || []) bars.push([vb.x + r[0] * z, vb.y + r[1] * z, r[2] * z, r[3] * z]);
   }
-  const shot = await readScreen(wb, k);
-  if (!shot || !win || win.isDestroyed() || gen !== glassGen || settings.material !== 'clear') return;
+  const shot = await readScreen(wb, k, win);
+  if (!shot || !current()) return;
   const { w: bw, h: bh, px, fx, fy, ox, oy } = shot; // ox, oy: the window's corner in the copy (RGBA)
   const x0 = Math.max(0, Math.ceil(ox) + 1);
   const x1 = Math.min(bw, Math.floor(ox + wb.width * fx) - 1);
@@ -4800,20 +4854,20 @@ async function readGlassOnce() {
   if (grid.includes(null) || gen !== glassGen || settings.material !== 'clear') return;
   const flat = [];
   for (const v of grid) flat.push(Math.round(v[0]), Math.round(v[1]), Math.round(v[2]));
+  const glassMap = glassByWindow.get(owner);
   const same = glassMap && flat.every((v, i) => Math.abs(v - glassMap.px[i]) < 3);
   // the map covers the window below Kani's bar, in window points
-  glassMap = { w: GW, h: GH, px: same ? glassMap.px : flat, box: [0, top, wb.width, wb.height - top] };
-  const first = !glass;
-  glass = c;
-  tellTone();
-  if (first) await retint();
-  pushGlass();
+  glassByWindow.set(owner, { color: c, w: GW, h: GH, px: same ? glassMap.px : flat, box: [0, top, wb.width, wb.height - top] });
+  tellTone(owner);
+  if (!glassMap) await retint();
+  else pushGlass(null, owner);
 }
 // Hands the map to tinted pages, each told where its own corner is in it.
-function pushGlass(only) {
+function pushGlass(only, owner = only?.w) {
+  const glassMap = glassByWindow.get(owner);
   if (!glassMap || settings.material !== 'clear') return;
   for (const t of only ? [only] : tabs.values()) {
-    if (!t || t.lazy || t.app || t.view.webContents.isDestroyed() || lookOf(t.url) !== 'tint') continue;
+    if (!t || t.w !== owner || t.lazy || t.app || t.view.webContents.isDestroyed() || lookOf(t.url) !== 'tint') continue;
     const vb = t.view.getBounds();
     const z = t.view.webContents.getZoomFactor() || 1;
     const [bx, by, bW, bH] = glassMap.box;
@@ -4854,7 +4908,11 @@ async function syncTabLook(t, look, pal, ms = 1200) {
     await inTime(sitelook.clear(wc), ms);
     if (t.lookGen !== gen || wc.isDestroyed()) return;
   }
-  await inTime(sitelook.apply(wc, look, pal), ms);
+  const sample = glassByWindow.get(t.w);
+  if (pal.see === 'clear' || pal.glass) pal = { ...pal, glass: sample?.color };
+  const started = performance.now();
+  const result = await inTime(sitelook.apply(wc, look, pal), ms);
+  if (t.lookGen === gen) t.lookTiming = { ms: Math.round(performance.now() - started), failed: result === false, at: Date.now(), look };
   if (t.lookGen !== gen || wc.isDestroyed()) return;
   t.appliedLook = look;
   if (look === 'tint' && settings.material === 'clear') pushGlass(t);
@@ -4867,12 +4925,14 @@ async function retint() {
       retintAgain = false;
       const pal = { ...lookPal(), seq: ++tintSeq };
       const shownSet = new Set(each(() => shownIds()).flat());
-      const all = [...tabs.values()].filter((t) => !t.lazy && !t.app && !t.view.webContents.isDestroyed() && lookOf(t.url) === 'tint');
-      const vis = all.filter((t) => t.view.getVisible() || shownSet.has([...tabs].find(([, x]) => x === t)?.[0]));
-      const visSet = new Set(vis);
-      const bg = all.filter((t) => !visSet.has(t));
+      const vis = [], bg = [];
+      for (const [id, t] of tabs) {
+        if (t.lazy || t.app || t.view.webContents.isDestroyed() || lookOf(t.url) !== 'tint') continue;
+        (shownSet.has(id) || t.view.getVisible() ? vis : bg).push(t);
+      }
       // Paint all visible/tiled tabs first so rapid theme rolls stay in lockstep across every visible pane.
       await Promise.all(vis.map((t) => (lookOf(t.url) === 'tint' ? syncTabLook(t, 'tint', pal, 1000) : null)));
+      if (retintAgain) continue;
       // Update hidden background tabs without blocking the next visible roll.
       for (const t of bg) {
         if (lookOf(t.url) !== 'tint') continue;
@@ -5051,7 +5111,7 @@ function applyLook() {
   else {
     clearTimeout(glassTimer);
     glassGen++;
-    glass = glassMap = null;
+    glassByWindow = new WeakMap();
     tellTone();
   }
 }
@@ -5060,6 +5120,7 @@ function applyLook() {
 
 function loadData() {
   saved = readJson('state.json', {});
+  recovery = sessions.open(app.getPath('userData'), saved);
   settings = { ...DEFAULTS, ...(saved.settings || {}) };
   // Dev only: --level=0|1 opens the --open site with the blocking slider at that level.
   if (SHOT && arg('material')) settings.material = arg('material');
@@ -5576,6 +5637,40 @@ function aiAccounts() {
     .filter((a) => a.models.length);
 }
 
+// One short sample per request. A shared renderer is counted only once.
+async function performanceReport(owner) {
+  app.getAppMetrics();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const labels = new Map();
+  const label = (wc, name) => {
+    if (!wc || wc.isDestroyed()) return;
+    const pid = wc.getOSProcessId();
+    if (!pid) return;
+    if (!labels.has(pid)) labels.set(pid, new Set());
+    labels.get(pid).add(name);
+  };
+  const timings = [];
+  for (const [id, t] of tabs) {
+    if (!live(t) || t.lazy || t.app || !!t.w.private !== !!owner.private) continue;
+    if (owner.private && t.w !== owner) continue;
+    const name = 'Tab ' + id + ' · ' + (hostOf(t.url) || 'Local page');
+    label(t.view.webContents, name);
+    if (t.lookTiming && Date.now() - t.lookTiming.at < 300000) timings.push({ name, ...t.lookTiming });
+  }
+  for (const w of wins) if (!w.win.isDestroyed()) label(w.win.webContents, 'Browser interface');
+  for (const wc of require('electron').webContents.getAllWebContents()) {
+    if (wc.isDestroyed() || !wc.getURL().startsWith('chrome-extension://')) continue;
+    const id = new URL(wc.getURL()).hostname;
+    label(wc, 'Extension · ' + (wc.session.extensions?.getExtension(id)?.name || id));
+  }
+  const rows = app.getAppMetrics().map(m => ({
+    pid: m.pid, name: labels.has(m.pid) ? [...labels.get(m.pid)].join(', ') : m.name || m.type,
+    cpu: Number((m.cpu?.percentCPUUsage || 0).toFixed(1)), mb: Math.round((m.memory?.workingSetSize || 0) / 1024)
+  })).sort((a,b) => b.cpu - a.cpu || b.mb - a.mb);
+  return { rows, timings: timings.sort((a,b) => b.ms - a.ms).slice(0, 5),
+    stalls: trouble.filter(x => x.includes('main stalled')).slice(-3).map(x => x.split(' (last asked')[0]) };
+}
+
 function setupIpc() {
   // Every message must come from the UI itself, and acts on the window it came from.
   const on = (ch, fn) =>
@@ -5643,6 +5738,7 @@ function setupIpc() {
       holdPush--;
     }
     push();
+    if (!here.private && agentHistory.size) win.webContents.send('chat', { t: 'hands-history', rows: [...agentHistory.values()] });
   });
   on('ui:rects', (m) => {
     rects = m.rects || {};
@@ -5678,7 +5774,17 @@ function setupIpc() {
     else if (op === 'traffic-apply') trafficApply(String(ws || wsNow()));
     else if (op === 'compact') setCompact(flag === undefined ? undefined : !!flag);
   });
-  on('tab:activate', (id) => activate_(id));
+  on('tab:activate', (id) => {
+    const t = tabs.get(id);
+    if (!t || !wins.has(t.w) || t.w.win.isDestroyed()) return;
+    if (t.w !== here) {
+      // Agent activity is visible across windows. Activate in the tab's own window.
+      enter(t.w);
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+    activate_(id);
+  });
   on('tab:menu', (id, at) => tabMenu(id, at));
   on('tab:mute', (id) => muteTab(id));
   on('tab:copy-clean', () => copyClean());
@@ -5705,12 +5811,18 @@ function setupIpc() {
     tidyGroups();
     activate_(ids[0]);
   });
-  on('session:restore', () => {
-    const list = (saved && Array.isArray(saved.tabs) ? saved.tabs : []).filter((t) => t && t.url);
-    if (!list.length) return;
-    for (const item of list) createTab(item.url, { background: true, title: item.title });
-    push();
+  on('session:restore', (at) => {
+    if (here.private) return;
+    const windows = at == null ? sessions.layouts(saved) : recovery.get(at);
+    if (!windows.length) return cmd('say', 'No saved tabs in this session');
+    for (const w of windows) createWindow({ ...w, restore: true, first: false });
   });
+  handle('session:copies', (action) => {
+    if (here.private) return [];
+    if (action === 'clear') recovery.clear();
+    return recovery.list();
+  });
+  handle('browser:performance', () => performanceReport(here));
   // The gap between two tiles was dragged (sizes) or double-clicked (null: equal again).
   on('tab:sizes', ({ path, sizes } = {}) => {
     const a = tabs.get(activeId);
@@ -5879,7 +5991,13 @@ function setupIpc() {
     const was = uiLook && JSON.stringify(uiLook.tones);
     uiLook = l;
     // A new look: the glass Clear read was the last look's, and its bars show the look's plain colour until it is read again.
-    if (l && l.tones && JSON.stringify(l.tones) !== was) ((glass = glassMap = null), glassGen++, tellTone(), applyLook(), retint());
+    if (l && l.tones && JSON.stringify(l.tones) !== was) {
+      glassByWindow = new WeakMap();
+      glassGen++;
+      tellTone();
+      applyLook();
+      retint();
+    }
   });
   // A hover hint for something in the UI: where the thing is comes in the UI's own points; tip.js maps it.
   on('tip:show', async (o) => {
@@ -6121,13 +6239,13 @@ function setupIpc() {
     return byName.slice(0, 60).concat(inside);
   });
   // Take one address out of what the bar offers: its history entry, and its bookmark if it has one.
-  handle('suggest:forget', (url) => {
+  handle('suggest:forget', (url, historyOnly = false) => {
     url = String(url || '');
     const entry = history.get(url);
     const lost = [];
     history.delete(url);
     read.forget(url);
-    if (markSet.has(url)) {
+    if (!historyOnly && markSet.has(url)) {
       const strip = (list, trail) => list.filter((n) => (n.children ? ((n.children = strip(n.children, [...trail, n.title])), true) : n.url !== url || (lost.push({ trail, node: n }), false)));
       marks = strip(marks, []);
       indexMarks();
@@ -6618,6 +6736,7 @@ function setupIpc() {
   // out everywhere. cache: saved copies of files, which only makes the next visit a little slower.
   handle('data:clear', async (kind) => {
     if (kind === 'history') {
+      recovery.clear();
       read.clear();
       history.clear();
       saveHistory();
@@ -7297,6 +7416,89 @@ function shotRun() {
     // --do=tabload: Ctrl+T, then an address typed into the bar (--to, example.com if not given), as the UI sends them.
     // Prints NEWTAB lines: what the tab and its page are 0.3, 1.5, 4 and 8 s after Enter. "ok" must be true by the last.
     // --via=link opens it the way a page's target=_blank link does, --via=bg the way a middle click does.
+    else if (act === 'recoverycheck') {
+      setTimeout(async () => {
+        const assert = require('node:assert/strict');
+        const ui = win.webContents;
+        const before = wins.size;
+        const sample = { tabs: [{url: 'https://example.com/one'}, {url: 'https://example.com/two'}] };
+        recovery.save(sample, true);
+        await ui.executeJavaScript("openLook('settings')");
+        await ui.executeJavaScript(`for (const b of document.querySelectorAll('.lk-set button')) if (['View copies','Measure'].includes(b.textContent)) b.click()`);
+        await new Promise(r => setTimeout(r, 1800));
+        const counts = await ui.executeJavaScript(`['.session-row','.perf-line'].map(s => document.querySelectorAll(s).length)`);
+        assert.ok(counts[0] && counts[1] > 1, JSON.stringify(counts));
+        await ui.executeJavaScript("document.querySelector('.session-row button').click()");
+        await new Promise(r => setTimeout(r, 2200));
+        assert.equal(wins.size, before + 1);
+        assert.ok(each(() => order.length).includes(2));
+        assert.ok(!ui.isDestroyed());
+        console.log('RECOVERYCHECK passed', counts);
+      }, 3000);
+    }
+    else if (act === 'browsercheck') {
+      app.setPath('downloads', app.getPath('userData'));
+      setTimeout(() => require('./tools/browser-check')({
+        hooks: claudeHooks(), claude, tabs, createTab, ui: win.webContents, sitelook, app
+      }).catch(e => console.error('BROWSERCHECK FAIL', e)), 1600);
+    }
+    else if (act === 'activitycheck') {
+      setTimeout(async () => {
+        const ui = win.webContents;
+        await ui.executeJavaScript('claudeOpen()');
+        const step = (n, agentLabel, live) => reportAgentStep({
+          n, agentLabel, live, id: activeId, verb: 'Read', title: 'Example', color: '#47aaff'
+        });
+        step(1, 'Codex', true);
+        step(2, 'Gemini', true);
+        for (let n = 3; n <= 9; n++) step(n, 'Claude', false);
+        const result = await ui.executeJavaScript(`(async () => {
+          for (let i = 0; i < 40 && !hands.some(x => x.n === 9); i++)
+            await new Promise(resolve => setTimeout(resolve, 25));
+          return {
+            names: [...document.querySelectorAll('.hands .now .agent-name')].map(e => e.textContent).sort(),
+            rows: document.querySelectorAll('.hands .did').length
+          };
+        })()`);
+        require('node:assert/strict').deepEqual(result, { names: ['Codex', 'Gemini'], rows: 9 });
+        console.log('ACTIVITYCHECK', JSON.stringify(result));
+        reportAgentStep({ ...agentHistory.get(1), slow: true });
+        await new Promise(r => setTimeout(r, 500));
+        {
+          const stop = await ui.executeJavaScript("document.querySelector('.step-help button:last-child')?.textContent");
+          require('node:assert/strict').equal(stop, 'Stop all');
+        }
+        await ui.executeJavaScript("document.querySelector('.step-help button:last-child').click()");
+        await new Promise(r => setTimeout(r, 500));
+        require('node:assert/strict').equal([...agentHistory.values()].filter(r => r.live).length, 0);
+        require('node:assert/strict').equal(await ui.executeJavaScript("document.querySelectorAll('.hands .now,.step-help').length"), 0);
+        console.log('ACTIVITYCHECK stalled step and stop passed');
+      }, 3000);
+    }
+    else if (act === 'glasscheck') {
+      // Hidden runs cannot sample Windows acrylic. Use distinct synthetic desktops.
+      const assert = require('node:assert/strict');
+      const other = {};
+      settings.material = 'clear';
+      glassByWindow.set(here, { color: [20, 30, 40] });
+      glassByWindow.set(other, { color: [190, 200, 210] });
+      assert.deepEqual(lookPal(here).glass, [20, 30, 40]);
+      assert.deepEqual(lookPal(other).glass, [190, 200, 210]);
+      assert.equal(lookPal({}).glass, undefined);
+      settings.material = 'matte';
+      applyLook();
+      assert.ok(!glassByWindow.has(other) && !glassByWindow.has(here));
+      console.log('GLASSCHECK window palettes and Matte reset passed');
+    }
+    else if (act === 'mailimages') {
+      require('./tools/mail-images')({ mailPage, mailHasRemotePictures })
+        .catch((e) => console.error('MAILIMAGES FAIL', e));
+    }
+    else if (act === 'tabburst') {
+      setTimeout(() => require('./tools/tab-burst')({ createTab, tabs, activate: activate_, sleepTab, startTabLoad, go,
+        ask: request => claude.test(claudeHooks(), request) })
+        .catch((e) => console.error('TABBURST FAIL', e)), 1200);
+    }
     else if (act === 'tabload') {
       const to = arg('to') || 'https://example.com/';
       const via = arg('via') || 'bar';
@@ -7735,7 +7937,8 @@ function shotRun() {
     setTimeout(async () => {
       try {
         const [w, h2] = win.getContentSize();
-        const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: w, height: h2 } });
+        const sources = HIDDEN || process.argv.includes('--ui') ? [] :
+          await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: w, height: h2 } });
         // --ui: picture only our own UI layer. Needed while another Kani window with the same title is open.
         // Matched by this window's own source id, never by title: the title matched Sean's open Kani and pictured it.
         const src = process.argv.includes('--ui') ? null : sources.find((s) => s.id === win.getMediaSourceId());
@@ -8317,6 +8520,7 @@ app.whenReady().then(async () => {
     if (saveTo) { full = saveTo; name = path.basename(saveTo); saveTo = null; } // named in Atrium's save window
     item.setSavePath(full);
     const d = { id: Date.now() * 10 + (dls.length % 10), name, path: full, state: 'going', got: 0, total: item.getTotalBytes(), t: Date.now(), url: dlLink(item.getURL()), from: owner ? owner.url : '', rate: 0 };
+    if (owner?.claude) downloadOwner.set(d, wc.id);
     dls.unshift(d);
     if (dls.length > 60) dls.length = 60;
     dlLive.set(d.id, item);
@@ -8502,6 +8706,25 @@ function offLimits(url) {
 }
 
 const claudeFetch = new Set();
+// Session only. Reopening the dashboard or opening another workspace must not lose running actions.
+const agentHistory = new Map();
+const slowSteps = new Map();
+function reportAgentStep(ev) {
+  const prior = agentHistory.get(ev.n);
+  if (prior?.cancelled) return;
+  const row = { t: 'hands', ...ev, at: Date.now(), started: prior?.started || Date.now() };
+  clearTimeout(slowSteps.get(ev.n));
+  slowSteps.delete(ev.n);
+  if (row.live && !row.slow) {
+    const timer = setTimeout(() => reportAgentStep({ ...row, slow: true }), Math.max(0, row.started + 30000 - Date.now()));
+    slowSteps.set(row.n, timer.unref());
+  }
+  agentHistory.delete(ev.n);
+  agentHistory.set(ev.n, row);
+  const finished = [...agentHistory.values()].filter(x => !x.live);
+  for (const old of finished.slice(0, -12)) agentHistory.delete(old.n);
+  each(w => { if (!w.private) w.win.webContents.send('chat', row); });
+}
 function claudeHooks() {
   const allowed = (t) => t && !t.app && !t.w.private && /^https?:|^file:/.test(t.url) && !t.view.webContents.isDestroyed() && !offLimits(t.url);
   const activeOf = (w) => (w === here ? activeId : w.activeId);
@@ -8593,7 +8816,7 @@ function claudeHooks() {
     },
     // open: an address or words to search, in the tab he is on (or a new tab); gives the tab id it landed in
     // group: the task's key (Kani puts it in the task); its tabs sit together, in the task's own window when it has one
-    open: async (text, inNew, group, client) => {
+    open: async (text, inNew, group, client, agentId) => {
       let aiW = getAiWindow();
       const g = group ? taskGroup(group) : null;
       if (g && g.mode === 'window' && (!g.w || g.w.win.isDestroyed())) g.w = taskWindow();
@@ -8622,13 +8845,14 @@ function claudeHooks() {
       const cur = tabs.get(activeId);
       // Claude's own tabs sit together, after the last of them (or at the end), and carry its mark in the strip;
       // a task's tabs after the last of that task's
-      if (inNew || !cur || cur.app || g) {
+      if (inNew || !cur?.claude || !agentId || cur.agentId !== agentId || cur.app || g) {
         const mine = (x) => (g ? tabs.get(x).task === g.key : tabs.get(x).claude && !tabs.get(x).task);
         let last = order.reduce((at, x, i) => (mine(x) ? i : at), -1);
         if (last < 0 && g && g.mode === 'here') last = order.indexOf(activeId); // This window: beside the tab he is on
         if (last < 0) last = order.reduce((at, x, i) => (tabs.get(x).claude ? i : at), -1);
         const id = createTab(url, { activate: false, at: last >= 0 ? last + 1 : order.length });
         tabs.get(id).claude = true;
+        tabs.get(id).agentId = agentId;
         if (g) tabs.get(id).task = g.key;
         // In the AI Workspace window, auto-tile a second agent's tab beside the visible one so you can watch both work.
         if (w === aiW && cur && !cur.app && cur.url && shownIds().length < 2) {
@@ -8648,9 +8872,15 @@ function claudeHooks() {
       activate_(Number(id));
       return true;
     },
+    downloads: id => {
+      const t = tabs.get(id);
+      if (!t?.claude) return [];
+      return dls.filter(d => downloadOwner.get(d) === t.view.webContents.id)
+        .map(({ name, state, got, total, path }) => ({ name, state, got, total, path: state === 'done' ? path : undefined }));
+    },
     handsOn: () => settings.claudeHands !== false,
     // what Claude does in the tabs, for the panel's "Your browser" strip in every window
-    did: (ev) => each((w) => w.win.webContents.send('chat', { t: 'hands', ...ev })),
+    did: reportAgentStep,
     // one task's own state for Tasks and Hub: it waits for Sean on a page (text, '' when answered), it read what he
     // wrote to it while it worked, or its pause changed (a step is held, or it waited too long)
     waiting: (id, text) => {
@@ -8673,6 +8903,16 @@ function claudeHooks() {
 // The kill switch (Sean, 11-26): Pause (or Scroll Lock) anywhere in Windows, even in another app, stops Claude in
 // Kani at once. Both keys are Kani's only while it runs; nothing else of his uses them.
 function claudeHalt() {
+  if (aiPromptWait) {
+    if (!aiPromptWait.w.win.isDestroyed()) aiPromptWait.w.win.webContents.send('cmd', 'ai-prompt-close');
+    clearTimeout(aiPromptWait.timer);
+    aiPromptWait.resolve('cancel');
+    aiPromptWait = null;
+  }
+  for (const row of [...agentHistory.values()]) {
+    if (row.live) reportAgentStep({ ...row, live: false, slow: false, cancelled: true, error: 'Stopped by you' });
+  }
+  claude.cancelPending();
   settings.claudeHands = false;
   push();
   for (const t of tabs.values())

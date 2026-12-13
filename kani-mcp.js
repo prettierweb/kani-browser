@@ -72,7 +72,7 @@ const TOOLS = [
   {
     name: 'open',
     description:
-      "Open an address (or words to search) in Sean's Kani browser. Always opens in a new tab of your own by default (so Sean's active tab is never hijacked); pass newTab: false only if explicitly asked to navigate the current tab. Gives back the address it ended on, the page's text, and what can be pressed.",
+      "Open a URL or search in a new agent tab. With newTab: false the active tab may be reused only if this agent opened it. Returns the final address, text and available controls.",
     inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'Address, or words to search' }, newTab: { type: 'boolean', description: 'Open in a new background tab (default true)' }, new_tab: { type: 'boolean', description: 'Alias for newTab' }, group: { type: 'string', description: "Your task's group, when Kani gave you one: your tabs then sit together under its label (and in its own window, if it has one)" } }, required: ['url'] },
   },
   {
@@ -90,6 +90,16 @@ const TOOLS = [
     description:
       "Audit every form field across the entire page (not just on screen) before asking Sean to submit: lists missing required fields, filled fields with their current values, empty optional fields, and file upload fields.",
     inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' } } },
+  },
+  {
+    name: 'downloads',
+    description: 'List downloads started in this agent tab during this browser session. Includes progress and local path when complete.',
+    inputSchema: { type: 'object', properties: { tab: { type: 'number' } }, required: ['tab'] },
+  },
+  {
+    name: 'hover',
+    description: 'Move the pointer over a numbered control on a visible, focused tab without clicking. Returns the revealed controls.',
+    inputSchema: { type: 'object', properties: { tab: { type: 'number' }, n: { type: 'number' } }, required: ['tab', 'n'] },
   },
   {
     name: 'controls',
@@ -220,7 +230,7 @@ const TOOLS = [
 function listed(c, onScreen) {
   if (!c) return '';
   const line = (x) =>
-    `${x.n} ${x.kind} "${x.name}"` +
+    `${x.n} ${x.kind} "${x.name}"` + (x.frame ? ' (embedded: ' + x.frame + ')' : '') +
     (x.value !== undefined && x.value !== '' ? ` = "${x.value}"` : '') +
     (x.checked !== undefined ? (x.checked ? ' [x]' : ' [ ]') : '') +
     (x.open !== undefined ? (x.open ? ' (open)' : ' (closed)') : '') +
@@ -334,6 +344,7 @@ async function call(name, args) {
 
 async function call_(name, r) {
   if (r.error) return { content: [{ type: 'text', text: r.error }], isError: true };
+  if (name === 'downloads') return { content: [{ type: 'text', text: JSON.stringify(r.downloads) }] };
   if (name === 'tabs') return { content: [{ type: 'text', text: r.tabs.map((t) => `${t.id}${t.active && t.front ? ' (he is here)' : t.active ? ' (front of its window)' : ''}${t.claude ? ' (yours' + (t.group ? ', group ' + t.group : '') + ')' : ''}  ${t.title}\n   ${t.url}`).join('\n') || 'No tabs.' }] };
   if (name === 'point') return { content: [{ type: 'text', text: r.steps.map((s) => `${s.step}. "${s.text}": ${s.found ? 'ringed, on "' + s.on + '"' : 'not found on the page'}`).join('\n') }] };
   if (name === 'look') return { content: [{ type: 'text', text: `${r.title}\n${r.url}${r.saved ? '\nSaved to ' + r.saved : ''}` }, { type: 'image', data: r.png, mimeType: 'image/png' }] };

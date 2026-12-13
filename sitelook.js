@@ -526,7 +526,7 @@ function tint(pal) {
   // The parts left for later, in page order, a slice at a time: under 6ms (3ms while the page scrolls, so a 240Hz frame
   // still has room), reads first, then writes.
   const pump = (dl, ms) => {
-    K.idling = false;
+    if (dl) K.idling = false;
     if (K.off || !K.far.size) return;
     let budget = ms || 6;
     if (dl && !dl.didTimeout && dl.timeRemaining) budget = Math.max(1, Math.min(budget, dl.timeRemaining()));
@@ -551,7 +551,7 @@ function tint(pal) {
     if (K.idling || K.off || !K.far.size) return;
     K.idling = true;
     if (typeof requestIdleCallback === 'function') requestIdleCallback((dl) => pump(dl), { timeout: 150 });
-    else setTimeout(() => pump(null), 16);
+    else setTimeout(() => pump({ didTimeout: true }), 16);
   };
   const settle = (el) => {
     if (K.off || K.wait.has(el)) return;
@@ -792,19 +792,29 @@ function tint(pal) {
       // a site that rebuilds its head took the sheet with it
       if (!K.style.isConnected) (document.head || document.documentElement).append(K.style);
       for (const root of K.roots) root.host.isConnected ? wear(root) : K.roots.delete(root);
-      const qd = [...K.queue].filter((n) => n.isConnected);
-      K.queue.clear();
+      const qd = [];
       // Cap per-frame mutation sweep so heavy SPAs (SoundCloud, X) never lock the main thread. What is over the cap
       // waits for the next frame: until 12-05 it was dropped, and a feed that arrived in one big batch (X's timeline,
       // YouTube's grid on a restored tab) kept parts that were never sorted, in the site's own colours on the glass.
-      if (qd.length > 80) {
-        for (const n of qd.splice(80)) K.queue.add(n);
-        later();
+      // Draining in place avoids rebuilding the entire backlog on every frame.
+      let scanned = 0;
+      for (const n of K.queue) {
+        K.queue.delete(n);
+        if (n.isConnected) qd.push(n);
+        if (++scanned >= 160 || qd.length >= 80) break;
       }
+      if (K.queue.size) later();
       if (qd.length) sweep(qd);
       // just these parts, not all under them (the pointer's way across the page)
-      const lq = [...K.litq].filter((el) => el.isConnected).map((el) => [el, K.rec.get(el)]).filter(([, o]) => o && !o.pic && !o.svg && !o.mask);
-      K.litq.clear();
+      const lq = [];
+      let checked = 0;
+      for (const el of K.litq) {
+        K.litq.delete(el);
+        const o = K.rec.get(el);
+        if (el.isConnected && o && !o.pic && !o.svg && !o.mask) lq.push([el, o]);
+        if (++checked >= 100) break;
+      }
+      if (K.litq.size) later();
       const lv = lq.map(([el]) => lit(el));
       lq.forEach(([el, o], i) => o.kl !== lv[i] && ((o.kl = lv[i]), put(el, 'data-kl', lv[i])));
       if (K.recheck && performance.now() - lastRebase > 1000) (K.recheck = false), (lastRebase = performance.now()), rebase();
@@ -846,7 +856,8 @@ function tint(pal) {
     }
     if (!K.swept) {
       K.swept = true;
-      sweep(document.documentElement, true);
+      // Large restored feeds get the same viewport-first treatment as live updates.
+      sweep(document.documentElement, document.getElementsByTagName('*').length < 600);
     }
     render();
     watch();

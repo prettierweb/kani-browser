@@ -510,16 +510,18 @@ button.feat:hover { background: var(--a2); }
 .mrow.new .top b { font-weight: 700; color: var(--b); }
 .mrow.new .sub span { font-weight: 600; color: var(--b); }
 .mrow.new time { color: var(--c); font-weight: 600; }
-.mrow:not(.new) { opacity: .66; }
-.mrow:not(.new):hover, .mrow:not(.new).sel { opacity: 1; }
+.mrow.new { background: linear-gradient(105deg, color-mix(in oklch, var(--c) 8%, transparent), transparent); }
+.mrow:not(.new) .sub span { color: var(--b); }
+.mrow:not(.new) .av { filter: saturate(.7); }
+.mrow:focus-visible { outline: 2px solid var(--c); outline-offset: -2px; }
 .mrow:hover { background: color-mix(in oklch, var(--b) 6%, transparent); }
 /* The one being read: the accent as a quiet wash and a fine ring, its words left as they are. */
-.mrow.sel, .mrow.sel:hover { background: color-mix(in oklch, var(--c) 15%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--c) 42%, transparent); }
+.mrow.sel, .mrow.sel:hover { background: color-mix(in oklch, var(--c) 15%, transparent); box-shadow: inset 3px 0 var(--c), inset 0 0 0 1px color-mix(in oklch, var(--c) 34%, transparent); }
 /* What can be done to a message without opening it (archive, delete, star, read or unread), over its time while the
    pointer is on the row. Each shows in the list at once; the provider is told behind it. */
 .mrow .acts { position: absolute; top: 6px; right: 8px; display: none; gap: 1px; padding: 2px; border-radius: 8px; background: color-mix(in oklch, var(--a) 84%, var(--b)); box-shadow: 0 0 0 1px color-mix(in oklch, var(--b) 12%, transparent), 0 6px 14px -8px rgb(0 0 0 / .5); }
-.mrow:hover .acts { display: flex; }
-.mrow:hover > .top time, .mrow:hover > .sub i { visibility: hidden; }
+.mrow:is(:hover, :focus-within) .acts { display: flex; }
+.mrow:is(:hover, :focus-within) > .top time, .mrow:is(:hover, :focus-within) > .sub i { visibility: hidden; }
 .mrow .acts button { width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--b2); cursor: pointer; }
 .mrow .acts button:hover { background: color-mix(in oklch, var(--b) 14%, transparent); color: var(--b); }
 .mrow .acts svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -652,7 +654,20 @@ button:disabled { opacity: .5; }
 .mread { container: mread / inline-size; }
 .mcard { padding: 18px 22px 10px; border: 1px solid var(--mline); border-radius: 14px; background: var(--mcard); }
 .mpane > .mcard:not(:last-child) { border-radius: 14px 14px 0 0; }
-.mcard > h2 { margin-bottom: 14px; }
+.mcard > h2 { margin-bottom: 14px; text-wrap: balance; letter-spacing: -.018em; }
+.mread { background: linear-gradient(145deg, color-mix(in oklch, var(--c) 5%, transparent), transparent 65%); }
+.mread .mcard:not(.mwrite) { background: linear-gradient(110deg, color-mix(in oklch, var(--c) 5%, transparent), transparent 78%), var(--mcard); }
+.mread .mcard:not(.mwrite) .mtools { padding-top: 10px; border-top: 1px solid var(--mline); }
+.mread .mwho .av { box-shadow: 0 0 0 3px var(--mcard), 0 0 0 4px var(--mline); }
+.mread .mtext, .mread .mframe { box-shadow: 0 12px 30px -18px rgb(0 0 0 / .32); }
+.mrail { background: color-mix(in oklch, var(--b) 2.5%, transparent); }
+.mrail .rrow.sel { box-shadow: inset 3px 0 var(--c); }
+.mlhead .lh span { padding: 2px 8px; border-radius: 12px; background: color-mix(in oklch, var(--c) 12%, transparent); color: var(--b); }
+@container mread (min-width: 860px) {
+  .mread .mpane { padding-inline: clamp(24px, 5cqi, 72px); }
+  .mpane .mtext { font-size: 16px; line-height: 1.7; padding: 26px 32px; }
+  .mread .mcard { padding: 26px 32px 14px; }
+}
 .mwho { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .mwho .av { width: 40px; height: 40px; font-size: 16px; }
 .mnames { flex: 1; min-width: 0; display: grid; gap: 3px; user-select: text; }
@@ -975,7 +990,10 @@ body.dock-right #stage { right: calc(var(--dockw, 380px) + 16px); }
 .claude .hands .did:hover { color: var(--b); }
 .claude .hands .did.now { border-left-color: var(--c); color: var(--b); }
 .claude .hands .did.bad .how { color: var(--b); }
-.claude .hands .verb { flex: none; color: var(--b); }
+.claude .hands { max-height: 32vh; overflow-y: auto; }
+.claude .hands .agent-name { flex: none; max-width: 28%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--b); font-weight: 600; }
+.claude .hands .agent-name::before { content: ''; display: inline-block; margin-right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--agent-color, var(--c)); }
+.claude .hands .verb { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b); }
 .claude .hands .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .claude .hands .how { flex: none; font-variant-numeric: tabular-nums; }
 .claude .ask { padding: 10px var(--side) 16px; border-top: 1px solid var(--a3); }
@@ -2611,6 +2629,14 @@ body.fs #marksbar { display: none !important; }
 .sctl .opt { max-width: 100%; min-height: 32px; height: auto; padding: 5px 12px; white-space: normal; text-align: left; }
 .sctl .seg .opt { min-height: 28px; padding: 4px 10px; }
 .sctl:empty { display: none; }
+.session-copies, .perf-report, .step-help { padding: 12px; border-radius: 10px; background: color-mix(in oklch, var(--b) 6%, transparent); font-size: 12px; line-height: 1.55; }
+.session-row, .step-help { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.session-row > span:first-child, .step-help > span { flex: 1 1 130px; }
+.perf-report { max-height: 48vh; overflow: auto; font-variant-numeric: tabular-nums; }
+.perf-report b { display: block; margin: 10px 0 4px; }
+.perf-report b:first-child { margin-top: 0; }
+.perf-line { display: grid; grid-template-columns: minmax(0,1fr) 54px 80px; gap: 6px; padding: 3px 0; text-align: right; }
+.perf-line span:first-child { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sblock h3.fhead { margin: 0 0 10px; font-size: 14px; color: var(--b); }
 /* Settings > Containers: a card per workspace, with its own traffic rules underneath */
 .ctrs { display: grid; gap: 10px; margin-top: 4px; }
