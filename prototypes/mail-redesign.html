@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kani Mail — Interactive Prototype</title>
+<style>
+  :root {
+    --a: #15141a;
+    --a2: #1d1b24;
+    --a3: #282532;
+    --b: #f1eff7;
+    --b2: rgba(241, 239, 247, 0.56);
+    --c: #e2b96f;
+    --hair: rgba(241, 239, 247, 0.09);
+    --hair2: rgba(241, 239, 247, 0.16);
+    --sel: rgba(226, 185, 111, 0.13);
+    --font: 'Segoe UI Variable Text', 'Inter', system-ui, -apple-system, sans-serif;
+    --display: 'Segoe UI Variable Display', 'Inter', system-ui, sans-serif;
+    --mono: 'Cascadia Mono', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; color: var(--b); font: 13.5px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+  .shell {
+    display: grid; grid-template-rows: 46px 1fr; height: 560px;
+    background: var(--a); border-radius: 10px; overflow: hidden; border: 1px solid var(--hair2);
+  }
+  body.clear .shell {
+    background:
+      radial-gradient(900px 500px at 18% 12%, color-mix(in srgb, var(--c) 24%, transparent), transparent 65%),
+      radial-gradient(800px 550px at 85% 88%, color-mix(in srgb, var(--a3) 85%, #1d3557), var(--a));
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 1.5px solid var(--c); outline-offset: 1px; }
+
+  /* Top utility bar — tactile Braun/Leica control strip, zero bloat */
+  .topbar {
+    display: flex; align-items: center; gap: 10px; padding: 0 14px;
+    border-bottom: 1px solid var(--hair);
+    background: color-mix(in srgb, var(--a) 88%, transparent);
+    backdrop-filter: blur(18px);
+  }
+  .brand { font: 650 14px/1 var(--display); letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
+  .brand .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .search {
+    flex: 1 1 140px; min-width: 110px; max-width: 230px; height: 28px; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; border-radius: 6px; background: var(--a2); border: 1px solid var(--hair);
+    margin-left: 4px;
+  }
+  .search input { width: 100%; border: 0; background: none; color: var(--b); font-size: 12.5px; outline: 0; }
+  .search input::placeholder { color: var(--b2); }
+  .search kbd { font: 500 10.5px/1 var(--mono); color: var(--b2); padding: 2px 5px; border: 1px solid var(--hair2); border-radius: 4px; }
+
+  .proto-ctl { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--a2); border: 1px solid var(--hair); }
+  .seg button { height: 24px; padding: 0 9px; border-radius: 5px; font-size: 12px; color: var(--b2); }
+  .seg button.on { background: var(--a3); color: var(--b); font-weight: 550; }
+  .btn {
+    height: 28px; padding: 0 11px; border-radius: 6px; font-size: 12.5px; font-weight: 550;
+    background: var(--a2); border: 1px solid var(--hair2); color: var(--b);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { background: var(--a3); }
+  .btn.primary { background: var(--c); color: var(--a); border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.06); }
+
+  /* 3-pane mail layout: slim rail | crisp inbox list | quiet editorial reader */
+  .main { display: grid; grid-template-columns: 150px 230px 1fr; min-height: 0; }
+  @media (min-width: 960px) { .main { grid-template-columns: 196px 320px 1fr; } }
+
+  .rail {
+    border-right: 1px solid var(--hair); padding: 12px 10px; display: flex; flex-direction: column; gap: 2px;
+    background: color-mix(in srgb, var(--a) 72%, transparent);
+    overflow-y: auto;
+  }
+  .rail-item {
+    height: 30px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 9px;
+    font-size: 13px; color: var(--b2); text-align: left;
+  }
+  .rail-item:hover { background: var(--a2); color: var(--b); }
+  .rail-item.on { background: var(--sel); color: var(--b); font-weight: 600; }
+  .rail-item .cnt { margin-left: auto; font: 600 11.5px/1 var(--mono); color: var(--c); }
+  .rail-sep { height: 1px; background: var(--hair); margin: 10px 6px; }
+  .rail-head { font-size: 11px; font-weight: 600; color: var(--b2); padding: 4px 10px 6px; letter-spacing: 0.02em; }
+  .acct { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--b2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .acct:hover { background: var(--a2); color: var(--b); }
+  .acct i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .rail-foot { margin-top: auto; padding: 8px 10px 2px; font-size: 11.5px; color: var(--b2); display: flex; align-items: center; justify-content: space-between; }
+
+  /* Message list — hairline rows, zero boxes, instant visual hierarchy */
+  .list-col { border-right: 1px solid var(--hair); display: flex; flex-direction: column; min-height: 0; background: color-mix(in srgb, var(--a) 84%, transparent); }
+  .list-head { display: flex; align-items: center; gap: 6px; padding: 10px 14px 8px; border-bottom: 1px solid var(--hair); }
+  .list-head h2 { margin: 0; font: 650 15px/1 var(--display); letter-spacing: -0.02em; }
+  .tabs { margin-left: auto; display: flex; gap: 2px; }
+  .tabs button { height: 24px; padding: 0 8px; border-radius: 5px; font-size: 12px; color: var(--b2); }
+  .tabs button.on { background: var(--a3); color: var(--b); font-weight: 550; }
+  .rows { flex: 1; overflow-y: auto; }
+
+  .row {
+    width: 100%; text-align: left; padding: 11px 14px 11px 16px; border-bottom: 1px solid var(--hair);
+    display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; position: relative;
+  }
+  .row:hover { background: color-mix(in srgb, var(--b) 3.5%, transparent); }
+  .row.sel { background: var(--sel); }
+  .row.sel::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2.5px; background: var(--c); }
+  .row.unread::after { content: ''; position: absolute; left: 6px; top: 17px; width: 5px; height: 5px; border-radius: 50%; background: var(--c); }
+  .row .from { font-size: 13px; color: var(--b2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .from { color: var(--b); font-weight: 650; }
+  .row .time { font: 500 11.5px/1.3 var(--mono); color: var(--b2); }
+  .row .subj { grid-column: 1 / -1; font-size: 13px; color: var(--b2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .subj { color: var(--b); font-weight: 550; }
+  .row .snip { grid-column: 1 / -1; font-size: 12px; color: var(--b2); opacity: 0.78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 11px; color: var(--b2); }
+  .row .thread-n { font: 600 10.5px/1 var(--mono); padding: 2px 5px; border-radius: 4px; background: var(--a3); color: var(--b); }
+
+  /* Reader — quiet editorial measure, direct typography, zero card clutter */
+  .reader { display: flex; flex-direction: column; min-height: 0; background: color-mix(in srgb, var(--a) 92%, transparent); }
+  .reader-bar {
+    display: flex; align-items: center; gap: 4px; padding: 8px 14px; border-bottom: 1px solid var(--hair); flex-wrap: nowrap;
+  }
+  .reader-bar .act {
+    height: 26px; padding: 0 7px; border-radius: 6px; font-size: 12px; color: var(--b2);
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .reader-bar .act:hover { background: var(--a2); color: var(--b); }
+  .reader-bar .act.on { background: var(--sel); color: var(--c); }
+  .reader-bar .sp { flex: 1; }
+  .reader-scroll { flex: 1; overflow-y: auto; padding: 20px 22px 36px; }
+  .article { max-width: 68ch; margin: 0 auto; }
+  .article.orig-paper {
+    background: #ffffff; color: #18181b; padding: 28px 32px; border-radius: 8px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  }
+  .article.orig-paper .sub-meta, .article.orig-paper .quote { color: #52525b; border-color: #e4e4e7; }
+  .article h1 { margin: 0 0 14px; font: 680 22px/1.25 var(--display); letter-spacing: -0.025em; }
+  .sender-row { display: flex; align-items: center; gap: 11px; padding-bottom: 16px; border-bottom: 1px solid var(--hair); margin-bottom: 20px; }
+  .article.orig-paper .sender-row { border-bottom-color: #e4e4e7; }
+  .av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font: 650 13px/1 var(--display); background: var(--a3); color: var(--c); flex: none; }
+  .sub-meta { font-size: 12px; color: var(--b2); margin-top: 1px; }
+  .shield-note { margin-left: auto; font-size: 11.5px; color: var(--b2); padding: 3px 8px; border-radius: 5px; background: var(--a2); }
+  .article.orig-paper .shield-note { background: #f4f4f5; color: #52525b; }
+
+  .msg-body { font-size: 14.5px; line-height: 1.65; }
+  .msg-body p { margin: 0 0 14px; }
+  .msg-body a { color: var(--c); text-decoration: underline; text-underline-offset: 3px; }
+  .article.orig-paper .msg-body a { color: #1d4ed8; }
+  .media-box {
+    margin: 18px 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--hair);
+    background: linear-gradient(135deg, color-mix(in srgb, var(--c) 18%, var(--a2)), var(--a2));
+    padding: 20px 22px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .article.orig-paper .media-box { background: #f8fafc; border-color: #e2e8f0; color: #0f172a; }
+  .media-num { font: 700 32px/1 var(--display); letter-spacing: -0.03em; color: var(--c); }
+  .article.orig-paper .media-num { color: #0f172a; }
+  .attach-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--hair); }
+  .attach {
+    padding: 7px 11px; border-radius: 6px; border: 1px solid var(--hair2); background: var(--a2);
+    font-size: 12px; display: inline-flex; align-items: center; gap: 8px;
+  }
+  .article.orig-paper .attach { background: #f4f4f5; border-color: #e4e4e7; color: #18181b; }
+
+  .reply-box {
+    margin-top: 22px; border-top: 1px solid var(--hair); padding-top: 16px; display: none;
+  }
+  .reply-box.open { display: block; }
+  .reply-box textarea {
+    width: 100%; min-height: 84px; padding: 10px 12px; border-radius: 6px;
+    background: var(--a2); border: 1px solid var(--hair2); color: var(--b); font: 13.5px/1.5 var(--font); resize: vertical;
+  }
+  .reply-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .kbd-bar { padding: 6px 14px; border-top: 1px solid var(--hair); font-size: 11px; color: var(--b2); display: flex; gap: 14px; }
+  .kbd-bar kbd { font: 500 10.5px/1 var(--mono); padding: 1px 4px; border: 1px solid var(--hair2); border-radius: 3px; margin-right: 3px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span>Kani Mail</div>
+    <div class="search">
+      <input id="q" placeholder="Search mail, senders, threads..." autocomplete="off">
+      <kbd>/</kbd>
+    </div>
+    <div class="proto-ctl">
+      <div class="seg" title="Surface material">
+        <button id="m-matte" class="on">Matte</button>
+        <button id="m-clear">Clear</button>
+      </div>
+      <button id="roll" class="btn">Roll theme</button>
+      <button id="compose-btn" class="btn primary">Compose</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="rail">
+      <button class="rail-item on" data-box="inbox">Inbox <span class="cnt" id="unread-cnt">3</span></button>
+      <button class="rail-item" data-box="starred">Starred</button>
+      <button class="rail-item" data-box="sent">Sent</button>
+      <button class="rail-item" data-box="archive">Archive</button>
+      <div class="rail-sep"></div>
+      <div class="rail-head">Accounts</div>
+      <div class="acct"><i style="background:#e2b96f"></i>All accounts</div>
+      <div class="acct"><i style="background:#60a5fa"></i>sean@seankani.com</div>
+      <div class="acct"><i style="background:#34d399"></i>kani@prettierweb.com</div>
+      <div class="rail-foot"><span>IMAP synced</span><span>2 trackers stripped</span></div>
+    </aside>
+
+    <section class="list-col">
+      <div class="list-head">
+        <h2 id="box-title">Inbox</h2>
+        <div class="tabs">
+          <button class="on" data-tab="all">All</button>
+          <button data-tab="unread">Unread</button>
+        </div>
+      </div>
+      <div class="rows" id="rows"></div>
+      <div class="kbd-bar">
+        <span><kbd>j</kbd><kbd>k</kbd> move</span>
+        <span><kbd>e</kbd> archive</span>
+        <span><kbd>r</kbd> reply</span>
+        <span><kbd>o</kbd> original</span>
+      </div>
+    </section>
+
+    <section class="reader">
+      <div class="reader-bar">
+        <button class="act" id="act-reply">Reply</button>
+        <button class="act" id="act-archive">Archive</button>
+        <button class="act" id="act-star">Star</button>
+        <button class="act" id="act-unsub" hidden>Unsubscribe</button>
+        <span class="sp"></span>
+        <button class="act" id="act-orig" title="Toggle sender's original white paper layout">Original</button>
+      </div>
+      <div class="reader-scroll" id="reader-scroll"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+const THEMES = [
+  { name: 'Obsidian & Gold', a: '#15141a', a2: '#1d1b24', a3: '#282532', b: '#f1eff7', c: '#e2b96f' },
+  { name: 'Pine & Mint',     a: '#101c18', a2: '#172722', a3: '#21362f', b: '#edf7f3', c: '#5eead4' },
+  { name: 'Warm Paper',      a: '#f6f4ef', a2: '#ece9e1', a3: '#dfdbd0', b: '#1a1917', c: '#b45309' },
+  { name: 'Oxblood & Rose',  a: '#1c1216', a2: '#27191f', a3: '#35222a', b: '#f7edf1', c: '#f4a29e' },
+  { name: 'Slate & Cobalt',  a: '#121620', a2: '#1a202e', a3: '#252d40', b: '#eef2ff', c: '#7dd3fc' },
+];
+let themeIdx = 0;
+
+let msgs = [
+  {
+    id: 1, box: 'inbox', unread: true, star: false, thread: 2, unsub: false,
+    from: 'Playlab Hiring Team', addr: 'hiring@playlab.ai', time: '6:41 AM',
+    subject: 'Thanks for applying to Product Operations Manager',
+    snip: 'Hi Sean, we received your application and will review it shortly...',
+    trackers: 1,
+    body: `<p>Hi Sean,</p><p>Thanks for applying to the <strong>Product Operations Manager</strong> role at Playlab. Your application and resume came through cleanly.</p><p>Our hiring team reviews every submission directly and will follow up within the next week.</p><p>Best,<br>Playlab Recruiting</p>`,
+    files: [{ name: 'Sean_Kanishov_Resume.pdf', size: '184 KB' }],
+  },
+  {
+    id: 2, box: 'inbox', unread: true, star: true, thread: 1, unsub: true,
+    from: 'Google Search Console', addr: 'sc-noreply@google.com', time: '12:41 AM',
+    subject: 'Congrats on reaching 5 clicks in 28 days (daygo.city)',
+    snip: 'Your site reached 5 clicks from Google Search in the past 28 days.',
+    trackers: 2,
+    body: `<p>Your property <strong>daygo.city</strong> just crossed a new organic search milestone.</p><div class="media-box"><div><div style="font-size:12px;opacity:.75">Google Search Impact · 28 days</div><div style="font-weight:600;margin-top:4px">daygo.city</div></div><div class="media-num">5 clicks</div></div><p>Images auto-loaded immediately while 2 hidden 1x1 open-tracking pixels were stripped before render.</p><p><a href="#perf">View Search Console report</a></p>`,
+    files: [],
+  },
+  {
+    id: 3, box: 'inbox', unread: true, star: false, thread: 3, unsub: false,
+    from: 'Mark D', addr: 'mark@studio.io', time: 'Yesterday',
+    subject: 'Re: Kani browser MCP demo clip',
+    snip: 'The side-by-side agent cursors look wild. When are you posting the launch thread?',
+    trackers: 0,
+    body: `<p>The side-by-side agent cursors look wild. Having two agents fill out separate forms while you scroll X in the next tile is a genuinely fresh demo.</p><p>When are you dropping the launch post? Happy to boost it right after it goes live.</p><p>- Mark</p>`,
+    files: [],
+  },
+  {
+    id: 4, box: 'inbox', unread: false, star: false, thread: 1, unsub: true,
+    from: 'GitHub', addr: 'notifications@github.com', time: 'Yesterday',
+    subject: '[prettierweb/kani-browser] PR #14 review requested',
+    snip: 'External contributor opened a pull request touching tab tiling...',
+    trackers: 0,
+    body: `<p>A new pull request was opened on <strong>prettierweb/kani-browser</strong>.</p><p><a href="#pr">Inspect diff on GitHub</a></p>`,
+    files: [],
+  },
+];
+
+let curBox = 'inbox', curTab = 'all', selId = 2, origMode = false, query = '';
+
+function applyTheme(t) {
+  const r = document.documentElement.style;
+  r.setProperty('--a', t.a); r.setProperty('--a2', t.a2); r.setProperty('--a3', t.a3);
+  r.setProperty('--b', t.b); r.setProperty('--c', t.c);
+  const dark = parseInt(t.a.slice(1, 3), 16) < 128;
+  r.setProperty('--b2', dark ? 'rgba(241,239,247,0.58)' : 'rgba(26,25,23,0.58)');
+  r.setProperty('--hair', dark ? 'rgba(241,239,247,0.09)' : 'rgba(26,25,23,0.10)');
+  r.setProperty('--hair2', dark ? 'rgba(241,239,247,0.17)' : 'rgba(26,25,23,0.18)');
+  r.setProperty('--sel', `color-mix(in srgb, ${t.c} 14%, transparent)`);
+}
+
+function visible() {
+  return msgs.filter((m) => {
+    if (curBox === 'starred' && !m.star) return false;
+    if (curBox !== 'starred' && m.box !== curBox) return false;
+    if (curTab === 'unread' && !m.unread) return false;
+    if (query && !(m.from + ' ' + m.subject + ' ' + m.snip).toLowerCase().includes(query)) return false;
+    return true;
+  });
+}
+
+function render() {
+  const list = visible();
+  if (!list.find((m) => m.id === selId) && list.length) selId = list[0].id;
+  document.getElementById('unread-cnt').textContent = msgs.filter((m) => m.box === 'inbox' && m.unread).length || '';
+  document.getElementById('box-title').textContent = curBox[0].toUpperCase() + curBox.slice(1);
+
+  const rows = document.getElementById('rows');
+  rows.innerHTML = list.map((m) => `
+    <button class="row ${m.id === selId ? 'sel' : ''} ${m.unread ? 'unread' : ''}" data-id="${m.id}">
+      <span class="from">${m.from}</span>
+      <span class="time">${m.time}</span>
+      <span class="subj">${m.subject}</span>
+      <span class="snip">${m.snip}</span>
+      ${m.thread > 1 || m.files.length ? `<span class="meta">${m.thread > 1 ? `<span class="thread-n">${m.thread} msgs</span>` : ''}${m.files.length ? `<span>${m.files.length} attachment</span>` : ''}</span>` : ''}
+    </button>
+  `).join('') || `<div style="padding:28px 16px;color:var(--b2);font-size:13px">Inbox clear.</div>`;
+
+  rows.querySelectorAll('.row').forEach((el) => el.onclick = () => {
+    selId = +el.dataset.id;
+    const m = msgs.find((x) => x.id === selId);
+    if (m) m.unread = false;
+    render();
+  });
+
+  const m = list.find((x) => x.id === selId);
+  document.getElementById('act-star').classList.toggle('on', !!(m && m.star));
+  document.getElementById('act-orig').classList.toggle('on', origMode);
+  document.getElementById('act-unsub').hidden = !(m && m.unsub);
+
+  const sc = document.getElementById('reader-scroll');
+  if (!m) { sc.innerHTML = `<div class="article" style="color:var(--b2);padding-top:40px">No message selected.</div>`; return; }
+  sc.innerHTML = `
+    <article class="article ${origMode ? 'orig-paper' : ''}">
+      <h1>${m.subject}</h1>
+      <div class="sender-row">
+        <div class="av">${m.from[0]}</div>
+        <div>
+          <div style="font-weight:600">${m.from}</div>
+          <div class="sub-meta">${m.addr} · ${m.time}</div>
+        </div>
+        ${m.trackers ? `<div class="shield-note">${m.trackers} tracker pixel${m.trackers > 1 ? 's' : ''} stripped</div>` : ''}
+      </div>
+      <div class="msg-body">${m.body}</div>
+      ${m.files.length ? `<div class="attach-row">${m.files.map((f) => `<div class="attach"><strong>${f.name}</strong><span style="opacity:.65">${f.size}</span></div>`).join('')}</div>` : ''}
+      <div class="reply-box" id="reply-box">
+        <textarea id="reply-txt" placeholder="Reply to ${m.from}..."></textarea>
+        <div class="reply-actions">
+          <button class="btn" id="reply-cancel">Cancel</button>
+          <button class="btn primary" id="reply-send">Send reply</button>
+        </div>
+      </div>
+    </article>
+  `;
+  const rc = document.getElementById('reply-cancel');
+  if (rc) rc.onclick = () => document.getElementById('reply-box').classList.remove('open');
+  const rs = document.getElementById('reply-send');
+  if (rs) rs.onclick = () => { document.getElementById('reply-box').classList.remove('open'); };
+}
+
+document.getElementById('roll').onclick = () => { themeIdx = (themeIdx + 1) % THEMES.length; applyTheme(THEMES[themeIdx]); };
+document.getElementById('m-matte').onclick = (e) => { document.body.classList.remove('clear'); e.target.classList.add('on'); document.getElementById('m-clear').classList.remove('on'); };
+document.getElementById('m-clear').onclick = (e) => { document.body.classList.add('clear'); e.target.classList.add('on'); document.getElementById('m-matte').classList.remove('on'); };
+document.getElementById('act-orig').onclick = () => { origMode = !origMode; render(); };
+document.getElementById('act-star').onclick = () => { const m = msgs.find((x) => x.id === selId); if (m) { m.star = !m.star; render(); } };
+document.getElementById('act-archive').onclick = () => { const m = msgs.find((x) => x.id === selId); if (m) { m.box = 'archive'; render(); } };
+document.getElementById('act-reply').onclick = () => { const b = document.getElementById('reply-box'); if (b) { b.classList.add('open'); document.getElementById('reply-txt').focus(); } };
+document.getElementById('q').oninput = (e) => { query = e.target.value.trim().toLowerCase(); render(); };
+document.querySelectorAll('.rail-item').forEach((b) => b.onclick = () => {
+  curBox = b.dataset.box;
+  document.querySelectorAll('.rail-item').forEach((x) => x.classList.toggle('on', x === b));
+  render();
+});
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  curTab = b.dataset.tab;
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  render();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input,textarea')) return;
+  const list = visible();
+  const idx = list.findIndex((x) => x.id === selId);
+  if (e.key === 'j' && idx < list.length - 1) { selId = list[idx + 1].id; render(); }
+  else if (e.key === 'k' && idx > 0) { selId = list[idx - 1].id; render(); }
+  else if (e.key === 'e') document.getElementById('act-archive').click();
+  else if (e.key === 'r') { e.preventDefault(); document.getElementById('act-reply').click(); }
+  else if (e.key === 'o') document.getElementById('act-orig').click();
+  else if (e.key === '/') { e.preventDefault(); document.getElementById('q').focus(); }
+});
+
+applyTheme(THEMES[0]);
+render();
+</script>
+</body>
+</html>
