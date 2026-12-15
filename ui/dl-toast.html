@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+<link rel="stylesheet" href="dl-toast.css">
+</head>
+<body>
+<div id="wrap">
+  <div id="card" role="status" aria-live="polite">
+    <button id="thumb" class="thumb" type="button" title="Open file">
+      <img id="thumb-img" alt="" hidden>
+      <span id="thumb-badge" class="badge"></span>
+      <svg id="thumb-svg" class="dl-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+        <path d="M10 3.5v9.5"/>
+        <path d="M6.2 9.8L10 13.6l3.8-3.8"/>
+        <path d="M4 16h12"/>
+      </svg>
+    </button>
+    <div class="body">
+      <div class="top">
+        <button id="name" class="name" type="button"></button>
+        <span id="burst" class="burst" hidden></span>
+        <button id="close" class="close" type="button" aria-label="Dismiss">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/>
+          </svg>
+        </button>
+      </div>
+      <div id="meta" class="meta"></div>
+      <div id="bar" class="bar" hidden><div id="fill" class="fill"></div></div>
+      <div id="acts" class="acts">
+        <button id="act-open" class="act primary" type="button">Open</button>
+        <button id="act-show" class="act" type="button">In folder</button>
+        <button id="act-cancel" class="act" type="button" hidden>Cancel</button>
+        <span class="spacer"></span>
+        <button id="act-all" class="act subtle" type="button">All</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="dl-toast-ui.js"></script>
+</body>
+</html>

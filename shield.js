@@ -265,8 +265,16 @@ async function build(file) {
     // Hiding ad boxes with CSS is safe everywhere. Scripts that change how a page's own code runs are not:
     // sites' bot checks notice them (X refused every sign-in). So scripts only go into the few sites whose
     // ads cannot be stopped any other way.
-    if (SCRIPTED.test(site(url))) return cosmetic(e, url, msg);
     const wc = e.sender;
+    if (SCRIPTED.test(site(url))) {
+      // The library runs every script in the tab's top page, at its top level. Two things went wrong on YouTube:
+      // several scripts declare the same class (JSONPath), so all but the first died with "already declared" and
+      // the video sat still until a reload; and a YouTube frame inside another site got its scripts run in that
+      // site's page. So each script gets a scope of its own, in the frame that asked.
+      const frame = e.senderFrame && !e.senderFrame.isDestroyed() ? e.senderFrame : null;
+      const run = (code) => (frame && !frame.isDestroyed() ? frame.executeJavaScript('{' + code + '\n}', true) : Promise.resolve()).catch(() => {});
+      return cosmetic({ frameId: e.frameId, processId: e.processId, senderFrame: frame, sender: { insertCSS: (...a) => wc.insertCSS(...a), executeJavaScript: run } }, url, msg);
+    }
     return cosmetic({ frameId: e.frameId, processId: e.processId, sender: { insertCSS: (...a) => wc.insertCSS(...a), executeJavaScript: () => Promise.resolve() } }, url, msg);
   };
   let changedTimer = null;

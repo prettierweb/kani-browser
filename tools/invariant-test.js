@@ -18,6 +18,8 @@ const jsFiles = [
   'mail.js', 'pass.js', 'menu.js', 'claude.js', 'hands.js', 'kani-mcp.js', 'url-rules.js',
   'ui/ui.js', 'ui/home-bento.js', 'ui/hub.js', 'ui/roll.js', 'ui/pairs.js', 'ui/menu-ui.js',
   'agent-pip-preload.js', 'ui/agent-pip.js', 'ui/stage.js',
+  'dl-toast.js', 'dl-toast-preload.js', 'ui/dl-toast-ui.js',
+  'notif-toast.js', 'notif-toast-preload.js', 'ui/notif-toast-ui.js',
 ];
 for (const f of jsFiles) {
   if (!fs.existsSync(path.join(ROOT, f))) continue;
@@ -265,7 +267,129 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
   else bad('sitelook.js: zombie tint guard', 'missing K.off guard in later() or K.unwatch() in undo()');
   if (mainSrc.includes('l.rev !== lookRev') && mainSrc.includes('clearTimeout(glassTimer);')) ok('main.js: ui:look gated by lookRev and Clear exit cancels pending glass reads');
   else bad('main.js: lookRev / glassTimer guard', 'missing lookRev gate or clearTimeout(glassTimer) on Clear exit');
+
+  // 12. Toast, x.com network/farble, saveAs, and combobox invariants
+  const dlToastSrc = read('dl-toast.js');
+  if (dlToastSrc.includes('burstIds = new Set()') && dlToastSrc.includes('st.mtimeMs') && dlToastSrc.includes('function close(forWin)')) {
+    ok('dl-toast.js: Set-based burst deduplication, mtimeMs thumb cache key, and window-scoped teardown');
+  } else {
+    bad('dl-toast.js invariants', 'missing burstIds Set, mtimeMs cache key, or window-scoped close(forWin)');
+  }
+  const notifToastSrc = read('notif-toast.js');
+  const notifUiSrc = read('ui/notif-toast-ui.js');
+  if (notifToastSrc.includes('btn.keep') && notifToastSrc.includes('display-metrics-changed') && notifUiSrc.includes('dataset.sig')) {
+    ok('notif-toast: keep-button (no flicker), display-metrics listener, and in-place DOM reconciliation');
+  } else {
+    bad('notif-toast invariants', 'missing btn.keep, display-metrics-changed, or in-place reconciliation');
+  }
+  if (!mainSrc.includes("appendSwitch('enable-quic')") && mainSrc.includes('skipFarble') && /if \(!p \|\| !wc \|\| wc\.isDestroyed\(\)\) return;/.test(mainSrc)) {
+    ok('main.js: no forced QUIC, x.com canvas farble bypass, and saveAs destroyed-wc guard');
+  } else {
+    bad('main.js network/saveAs invariants', 'check enable-quic removal, skipFarble, or saveAs wc.isDestroyed() guard');
+  }
+  const handsSrc = read('hands.js');
+  const openComboBlock = handsSrc.slice(handsSrc.indexOf("if (how === 'openCombo')"), handsSrc.indexOf("if (how === 'pickOption')"));
+  if (openComboBlock.includes("aria-expanded') === 'false'") && !openComboBlock.includes('[role="menu"]')) {
+    ok('hands.js: openCombo respects aria-expanded="false" and avoids generic navbar [role="menu"] false positives');
+  } else {
+    bad('hands.js openCombo invariant', 'missing aria-expanded guard or unscoped [role="menu"] check in openCombo');
+  }
+
+  // 13. Loading time & AI tab-open freeze invariants
+  const bootSyncCount = (tabPreload.match(/ipcRenderer\.sendSync\(/g) || []).filter(() => true).length;
+  const topBootSyncs = tabPreload.split(/\r?\n/).filter((l) => l.includes('ipcRenderer.sendSync(') && !l.includes('contextBridge.exposeInMainWorld'));
+  if (topBootSyncs.length === 1 && topBootSyncs[0].includes("'page:boot'")) {
+    ok('tab-preload.js: consolidated to 1 single page:boot sendSync IPC per navigation (was 4)');
+  } else {
+    bad('tab-preload.js page:boot consolidation', `expected 1 top-level sendSync('page:boot'), found ${topBootSyncs.length}`);
+  }
+  if (mainSrc.includes('shotCache') && !mainSrc.includes('fs.readFileSync(shotFile(') && mainSrc.includes('atriumCached') && mainSrc.includes('function pushSoon()')) {
+    ok('main.js: async shotCache (no sync disk read on link click), cached hasAtrium(), and coalesced pushSoon()');
+  } else {
+    bad('main.js loading perf invariants', 'missing shotCache, atriumCached, or pushSoon()');
+  }
+  if (mainSrc.includes('w.isAiDedicated = true') && mainSrc.includes('w.isAiDedicated && cur') && mainSrc.includes('shown.has(id) && !r && !cover && t.view.getVisible()')) {
+    ok('main.js: AI Workspace dedupes concurrent newWindow, only auto-tiles dedicated AI window, and layoutViews preserves visible pane before ui:rects');
+  } else {
+    bad('main.js AI tab-open freeze invariants', 'missing isAiDedicated guard or layoutViews visibility preservation');
+  }
+  const claudeSrc = read('claude.js');
+  if (claudeSrc.includes("wc.on('dom-ready', domReady)") && claudeSrc.includes('Promise.all([')) {
+    ok('claude.js: settle() caps post-dom-ready wait (no 15s SPA stall) and after() runs pageText/controls/status in parallel');
+  } else {
+    bad('claude.js settle/after invariants', 'missing dom-ready cap in settle() or Promise.all in after()');
+  }
 }
+
+// Simulate T3 holding focus, followed by reentrant Electron focus events.
+{
+  const assert = require('node:assert/strict');
+  const main = read('main.js');
+  const calls = [];
+  const make = (name, lastFocus) => ({ lastFocus, win: {
+    isDestroyed: () => false, isFocused: () => false, isVisible: () => true,
+    isMinimized: () => false, moveTop: () => calls.push(name + ':top'),
+    focus: () => calls.push(name + ':focus'),
+  } });
+  const old = make('old', 1), recent = make('recent', 2), ai = make('ai', 3);
+  const task = make('task', 4), priv = make('private', 5), fresh = make('new', 0);
+  priv.private = true;
+  const wins = new Set([old, recent, ai, task, priv]);
+  const ctx = {
+    wins, getAiWindow: () => ai, taskGroups: new Map([['task', { w: task }]]),
+    ensureMain() {}, newWindow: () => fresh, enter(w) { ctx.win = w.win; },
+    createTab(url) { assert.equal(ctx.win, recent.win); calls.push(url); ctx.win = ai.win; },
+  };
+  try {
+    require('node:vm').runInNewContext(main.slice(main.indexOf('function externalTarget()'), main.indexOf("app.on('second-instance'")), ctx);
+    ctx.openExternalTab('page');
+    assert.deepEqual(calls, ['page', 'recent:top', 'recent:focus']);
+    old.win.isFocused = () => true;
+    assert.equal(ctx.externalTarget(), old);
+    wins.delete(old);
+    recent.win.isDestroyed = () => true;
+    fresh.init = { restore: true, links: ['first'] };
+    fresh.win.isVisible = () => false;
+    ctx.openExternalTab('next');
+    assert.deepEqual(fresh.init.links, ['first', 'next']);
+    assert.equal(fresh.init.restore, true);
+    ok('external links use one recent regular window, survive focus changes and queue during restore');
+  } catch (e) { bad('external launch', e.message); }
+}
+
+// 12-14: YouTube needed a refresh to play. Its ad scripts were run at the top level of the page, several declare the
+// same class, so all but the first died. Each must run in a scope of its own, in the frame that asked; and YouTube
+// must keep its ad scripts (taking them off brings the ads back).
+{
+  const sh = read('shield.js');
+  const scripted = /const SCRIPTED = (\/.*\/);/.exec(sh);
+  if (scripted && eval(scripted[1]).test('youtube.com') && sh.includes("frame.executeJavaScript('{' + code + '\\n}', true)") && !sh.includes('return cosmetic(e, url, msg)')) ok('shield.js: YouTube keeps its ad scripts, each in its own scope and in its own frame');
+  else bad('shield.js youtube scripts', 'ad scripts must be scoped per script and per frame, and stay on for youtube.com');
+}
+// 12-14: Gradient on a two-tone look drifted into colours the look does not have (a yellow on white and black, a
+// second and third hue on navy and cream), and put back the colour Strength had taken out.
+{
+  try {
+    const assert = require('node:assert/strict');
+    const Roll = require(path.join(ROOT, 'ui/roll.js'));
+    const ui = read('ui/ui.js');
+    const src = ui.slice(ui.indexOf('function washStops('), ui.indexOf('// The colours last set by applyLook'));
+    const washStops = new Function('Roll', src + '; return washStops;')(Roll);
+    const dH = (a, b) => Math.abs(((Roll.lch(a).H - Roll.lch(b).H + 540) % 360) - 180);
+    const grey = washStops({ a: '#ffffff', b: '#000000', c: '#000000', acc: false, s: 1 }, 1);
+    assert.ok(grey.every((c) => Roll.lch(c).C < 0.004), 'white and black drifted into a colour: ' + grey);
+    const navy = washStops({ a: '#1b2a4a', b: '#f3e9d2', c: '#f3e9d2', acc: false, s: 1 }, 1);
+    assert.ok(navy.every((c) => dH(c, '#1b2a4a') < 12), 'two tones drifted off the ground hue: ' + navy);
+    const weak = washStops({ a: '#292b2f', b: '#f3e9d2', c: '#f3e9d2', acc: false, s: 0.12 }, 1);
+    assert.ok(weak.every((c) => Roll.lch(c).C < 0.03), 'Gradient put back the colour Strength took out: ' + weak);
+    const three = washStops({ a: '#3a1f3d', b: '#f6e7dc', c: '#ffb37a', acc: true, s: 1 }, 1);
+    assert.ok(dH(three[0], three[1]) > 30, 'a look with an accent still drifts both ways');
+    ok('ui.js: Gradient keeps to the look\'s own colours and follows Strength');
+  } catch (e) { bad('gradient stops', e.message); }
+}
+// 12-14: Chromium's own DNS resolver waited a second on a dead DNS server after every pause.
+if (/app\.configureHostResolver\(\{ enableBuiltInResolver: false \}\)/.test(read('main.js'))) ok('main.js: names are resolved by Windows (no 1 s wait on a dead DNS server)');
+else bad('dns', 'app.configureHostResolver({ enableBuiltInResolver: false }) is gone');
 
 console.log(`\nInvariant suite: ${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

@@ -17,30 +17,39 @@ const TEXT_MAX = 60000;
 
 const ACT_TEXT = 8000; // after an action, enough of the page to see what happened; read gives the rest
 
-// Waits until the tab has stopped loading (or 15 s), then a breath for the page to draw.
+// Waits until the tab has stopped loading (or 1.8s after dom-ready, or 12s max), so heavy SPAs with slow trailing
+// analytics/websockets never stall agents for 15s after the page is already rendered and interactive.
 function settle(wc) {
   return new Promise((ok) => {
     let timer;
+    let domTimer;
     const end = () => {
       clearTimeout(cap);
       clearTimeout(timer);
+      clearTimeout(domTimer);
       wc.removeListener('did-start-loading', started);
       wc.removeListener('did-stop-loading', stopped);
+      wc.removeListener('dom-ready', domReady);
       wc.removeListener('destroyed', end);
       ok();
     };
     // A click can start navigation after this call, or redirect during the render delay.
-    const started = () => clearTimeout(timer);
+    const started = () => { clearTimeout(timer); clearTimeout(domTimer); };
+    const domReady = () => {
+      clearTimeout(domTimer);
+      domTimer = setTimeout(end, 1800);
+    };
     const stopped = () => {
       clearTimeout(timer);
-      timer = setTimeout(end, 400);
+      timer = setTimeout(end, 350);
     };
-    const cap = setTimeout(end, 15000);
+    const cap = setTimeout(end, 12000);
     wc.on('did-start-loading', started);
     wc.on('did-stop-loading', stopped);
+    wc.on('dom-ready', domReady);
     wc.once('destroyed', end);
     if (wc.isDestroyed()) return end();
-    if (!wc.isLoading()) timer = setTimeout(end, 650);
+    if (!wc.isLoading()) timer = setTimeout(end, 500);
   });
 }
 
@@ -144,15 +153,17 @@ async function after(id, extra, mode, hands) {
   await settle(t.wc);
   t = hooks.tab(id); // it may have landed somewhere off limits while it loaded
   if (!t) return gone(id);
-  const r = await pageText(t.wc, mode || 'main');
-  const s = String(r.text || '');
+  const [r, c, st] = await Promise.all([
+    pageText(t.wc, mode || 'main'),
+    hands ? inPage(t.wc, 'controls') : Promise.resolve(null),
+    hands ? inPage(t.wc, 'status') : Promise.resolve(null),
+  ]);
+  const s = String((r && r.text) || '');
   const max = hands ? 3000 : ACT_TEXT;
-  const out = { ...extra, id: t.id, title: t.wc.getTitle() || t.title, url: t.wc.getURL() || t.url, text: s.slice(0, max), cut: s.length > max, part: r.part, mine: t.claude };
+  const out = { ...extra, id: t.id, title: t.wc.getTitle() || t.title, url: t.wc.getURL() || t.url, text: s.slice(0, max), cut: s.length > max, part: r && r.part, mine: t.claude };
   if (hands) {
-    const c = await inPage(t.wc, 'controls');
     if (c && c.items) out.controls = { ...c, items: c.items.filter((x) => !x.where), all: c.items.length };
-    const st = (await inPage(t.wc, 'status')) || {};
-    if (st.signIn) {
+    if (st && st.signIn) {
       out.signIn = true;
       inPage(t.wc, 'bar', 'is waiting: **sign in here yourself**, then tell Claude to carry on.', [['ok', 'OK']], hooks.look());
     }
@@ -411,7 +422,9 @@ async function answer(ask) {
     work.last = now;
     if (work.n > CHECK_STEPS || now - work.since > CHECK_MS) {
       const t = hooks.tab(ask.do === 'open' ? null : ask.tab);
-      const r = t ? await ask_(t, `has done ${work.n - 1} things in ${Math.max(1, Math.round((now - work.since) / 60000))} min since you last checked. **Keep going?**`, null, ['Keep going', 'Stop']) : 'none';
+      const mins = Math.max(1, Math.round((now - work.since) / 60000));
+      const msg = `${ag.label} has done ${work.n - 1} things in ${mins} min since you last checked. **Keep going?**`;
+      const r = await ask_(t, msg, null, ['Keep going', 'Stop']);
       if (r !== 'yes') {
         if (r === 'no' && !(a && a.stopped)) hooks.halt(); // this task's own Stop answers the bar no too: only it stops
         return { error: r === 'no' ? 'Sean stopped you at the check-in. Stop and tell him where you got to.' : 'Check-in: Sean has not said to keep going. Stop and tell him where you got to; carry on when he says.' };
@@ -638,8 +651,17 @@ async function answer_(ask, opened) {
         else results.push({ n: f.n, mode: 'check', ok: true, did: r.did || (want ? 'Checked' : 'Unchecked') });
         continue;
       }
-      const mode = f.mode || (f.option !== undefined ? 'select' : f.path !== undefined ? 'upload' : f.text !== undefined ? 'type' : 'click');
-      const sub = { ...ask, do: mode, n: f.n, text: f.text, option: f.option, path: f.path, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
+      let mode = f.mode || (f.option !== undefined ? 'select' : f.path !== undefined ? 'upload' : f.text !== undefined ? 'type' : 'click');
+      let optVal = f.option;
+      // If an agent passes { n, text: "No" } on a React-Select / ARIA combobox, auto-route to select so the option is actually committed.
+      if (!f.mode && mode === 'type' && f.text !== undefined) {
+        const Lf = await inPage(wc, 'locate', Math.round(Number(f.n))).catch(() => null);
+        if (Lf && Lf.combobox) {
+          mode = 'select';
+          optVal = f.text;
+        }
+      }
+      const sub = { ...ask, do: mode, n: f.n, text: f.text, option: optVal, path: f.path, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
       const r = await answer_(sub);
       if (r.error) results.push({ n: f.n, mode, ok: false, error: r.error });
       else results.push({ n: f.n, mode, ok: true, did: r.did || '', verify: r.verify || '' });
@@ -752,16 +774,43 @@ async function answer_(ask, opened) {
 // after the cursor has glided there; when it is not, they happen inside the page.
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// Asks Sean in a bar on the tab, brought to the front inside Kani (a minimised Kani blinks in the taskbar instead
-// of covering what he is doing). Gives 'yes', 'no' or 'none' (no answer in 3 minutes, or the page went away).
+// Asks Sean via an always-on-top clickable desktop toast AND (when a tab exists) an in-page bar.
+// Whichever Sean clicks first immediately resolves and dismisses the other. Works even when Kani is behind other apps or on open().
 async function ask_(t, text, lines, words) {
-  hooks.bringUp(t.id);
   const [y, n] = words || ['Allow', 'Stop'];
-  // the task's line in Tasks says it waits for him, and why, until he answers
-  if (hooks.waiting) hooks.waiting(t.id, String(text || '').replace(/\*\*/g, ''));
-  act(t.id, 'thinking', 'Waiting for your answer on the page');
-  const r = await inPage(t.wc, 'bar', text, [['yes', y], ['no', n]], hooks.look(), lines || null);
-  if (hooks.waiting) hooks.waiting(t.id, '');
+  const plain = String(text || '').replace(/\*\*/g, '');
+  const extra = Array.isArray(lines) && lines.length ? '\n' + lines.slice(0, 3).map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
+  if (t) {
+    hooks.bringUp(t.id);
+    if (hooks.waiting) hooks.waiting(t.id, plain);
+    act(t.id, 'thinking', 'Waiting for your answer');
+  }
+  const ac = new AbortController();
+  const racers = [];
+  if (hooks.desktopAsk) {
+    racers.push(hooks.desktopAsk({
+      title: plain.length > 90 ? plain.slice(0, 88) + '…' : plain,
+      body: (plain.length > 90 ? plain : '') + extra,
+      tabId: t ? t.id : 0,
+      yes: y,
+      no: n,
+      signal: ac.signal,
+    }));
+  }
+  if (t && t.wc && !t.wc.isDestroyed()) {
+    racers.push(inPage(t.wc, 'bar', text, [['yes', y], ['no', n]], hooks.look(), lines || null));
+  }
+  // A missing bar (navigation, restricted page) isn't a decision on the desktop card.
+  const r = await Promise.any(racers.map(async channel => {
+    const answer = await channel;
+    if (answer === 'yes' || answer === 'no') return answer;
+    throw new Error('Check-in channel unavailable');
+  })).catch(() => 'none');
+  ac.abort();
+  if (t && t.wc && !t.wc.isDestroyed()) {
+    t.wc.executeJavaScriptInIsolatedWorld(1999, [{ code: "window.__kaniBar && window.__kaniBar('none')" }]).catch(() => {});
+  }
+  if (t && hooks.waiting) hooks.waiting(t.id, '');
   return r === 'yes' || r === 'no' ? (r === 'yes' && checked(), r) : 'none';
 }
 

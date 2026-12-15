@@ -232,6 +232,7 @@ function locate(n) {
     tag,
     field,
     choice: tag === 'SELECT',
+    combobox: (e.getAttribute('role') || '').toLowerCase() === 'combobox' || !!e.closest('.select__control, [class*="select__control"]'),
     toggleable: type === 'checkbox' || type === 'radio' || /^(checkbox|radio|switch)$/.test(e.getAttribute('role') || ''),
     checked: Boolean(e.checked || e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-pressed') === 'true'),
     password: type === 'password',
@@ -475,16 +476,32 @@ function poke(n, how, text, clear) {
       e.closest('.select__control, [class*="select__control"], [role="combobox"]') ||
       e.parentElement ||
       e;
+    const menuOpen = () => {
+      const cid = e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '';
+      if (cid && cid.split(/\s+/).some((id) => { const b = document.getElementById(id); return b && b.getBoundingClientRect().height > 4; })) return true;
+      if (e.getAttribute('aria-expanded') === 'false') return false;
+      return !![...document.querySelectorAll('[role="listbox"], [class*="select__menu" i], [class*="listbox" i]')].find((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 4 && r.height > 4 && getComputedStyle(b).visibility !== 'hidden';
+      });
+    };
     const fireClick = (el) => {
       if (!el) return;
-      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      const ev = { bubbles: true, cancelable: true, button: 0, view: window };
+      el.dispatchEvent(new PointerEvent('pointerdown', ev));
+      el.dispatchEvent(new MouseEvent('mousedown', ev));
+      el.dispatchEvent(new PointerEvent('pointerup', ev));
+      el.dispatchEvent(new MouseEvent('mouseup', ev));
       el.click();
     };
-    fireClick(container);
-    if (container !== e) fireClick(e);
-    const flyout = container.querySelector('button[aria-label*="Toggle" i], button[aria-label*="flyout" i]');
-    if (flyout && flyout !== e && flyout !== container) fireClick(flyout);
+    if (!menuOpen()) {
+      fireClick(container);
+      if (container !== e && !menuOpen()) fireClick(e);
+      if (!menuOpen()) {
+        const flyout = container.querySelector('button[aria-label*="Toggle" i], button[aria-label*="flyout" i]');
+        if (flyout && flyout !== e && flyout !== container) fireClick(flyout);
+      }
+    }
     const inp =
       e.tagName === 'INPUT'
         ? e
@@ -547,8 +564,11 @@ function poke(n, how, text, clear) {
       return { error: 'no match', available: opts.slice(0, 20).map((o) => o.text) };
     }
     hit.el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-    hit.el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    hit.el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    const ev = { bubbles: true, cancelable: true, button: 0, view: window };
+    hit.el.dispatchEvent(new PointerEvent('pointerdown', ev));
+    hit.el.dispatchEvent(new MouseEvent('mousedown', ev));
+    hit.el.dispatchEvent(new PointerEvent('pointerup', ev));
+    hit.el.dispatchEvent(new MouseEvent('mouseup', ev));
     hit.el.click();
     return { ok: true, chose: hit.text };
   }

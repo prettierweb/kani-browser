@@ -284,17 +284,24 @@ function washStops(t, k) {
   // which way round the accent lies from there, and how far (-180 to 180)
   const to = acc.C > 0.05 ? ((acc.H - mid + 540) % 360) - 180 : 0;
   const way = to < 0 ? -1 : 1;
+  // Only the look's own colours (Sean 12-14: a two-tone look drifted into what looked like a hidden third and
+  // fourth colour). Without an accent of its own the drift keeps the ground's hue and only deepens it; a look with
+  // no colour at all (white and black) drifts in lightness alone, it used to pick up a yellow from nowhere. And the
+  // colour the drift adds follows Strength, so Strength turned down is not undone by Gradient.
+  const turn = t.acc === false ? 0 : 1;
+  const grey = A.C < 0.025 && acc.C <= 0.05;
+  const s = t.s ?? 1;
   const stop = (H, more, dL) => {
     H = Roll.unmud(H, dark);
-    const L = Math.max(0.03, Math.min(0.99, A.L + dL * k * (dark ? 1 : -0.6)));
-    let C = Math.min(Roll.room(L, H) * 0.94, A.C + more * k);
+    const L = Math.max(0.03, Math.min(0.99, A.L + dL * (grey ? 2.4 : 1) * k * (dark ? 1 : -0.6)));
+    let C = Math.min(Roll.room(L, H) * 0.94, A.C + (grey ? 0 : more * k * s));
     let hex = Roll.hex({ L, C, H });
     for (let i = 0; i < 14 && Roll.ratio(t.b, hex) < need; i++) hex = Roll.hex({ L: A.L, C: (C *= 0.8), H });
     return Roll.ratio(t.b, hex) < need ? t.a : hex;
   };
   return [
-    stop(mid + way * Math.max(22, Math.min(32, Math.abs(to))), 0.12, 0.03),
-    stop(mid - way * 26, 0.09, 0.012),
+    stop(mid + turn * way * Math.max(22, Math.min(32, Math.abs(to))), 0.12, 0.03),
+    stop(mid - turn * way * 26, 0.09, 0.012),
     stop(mid, 0.07, 0),
   ];
 }
@@ -302,14 +309,16 @@ function washStops(t, k) {
 function lookTones() {
   const p = curPal();
   const plain = !swapped();
-  return { a: cssHex(toneNow('--a')), b: cssHex(toneNow('--b')), c: cssHex(toneNow('--c')), d: p.d && plain ? cssHex(toneNow('--a2')) : null, e: p.e && plain ? cssHex(toneNow('--b2')) : null };
+  const acc = !!(p.c || (S.settings.siteAccent && (active() || {}).tint));
+  const s = Math.max(0, Math.min(100, S.settings.strength ?? 100)) / 100;
+  return { a: cssHex(toneNow('--a')), b: cssHex(toneNow('--b')), c: cssHex(toneNow('--c')), d: p.d && plain ? cssHex(toneNow('--a2')) : null, e: p.e && plain ? cssHex(toneNow('--b2')) : null, acc, s };
 }
 function paintWash(tones) {
   const k = Math.max(0, Math.min(100, S.settings.gradient || 0)) / 100;
   const root = document.documentElement;
   root.classList.toggle('grad', k > 0);
   // every tab change comes through here: the stops are worked out again only when a colour or the amount has changed
-  const key = k ? [k, tones.a, tones.b, tones.c, tones.d].join() : '';
+  const key = k ? [k, tones.a, tones.b, tones.c, tones.d, tones.acc, tones.s].join() : '';
   if (key === paintWash.key) return;
   paintWash.key = key;
   if (!k) return;
@@ -6551,7 +6560,7 @@ function buildLook() {
   const grad = h('input', { type: 'range', class: 'plain', min: '0', max: '100', step: '1', value: String(s.gradient || 0) });
   function paintGrad() {
     const t = tonesEl.tones();
-    const [g1, g2, g3] = washStops({ ...t, c: t.c || t.b }, 1);
+    const [g1, g2, g3] = washStops({ ...t, acc: !!t.c, c: t.c || t.b, s: Math.max(0, Math.min(100, S.settings.strength ?? 100)) / 100 }, 1);
     grad.style.background = `linear-gradient(to right in oklab, ${t.a} 6%, ${g3} 34%, ${g2} 66%, ${g1})`;
   }
   paintGrad();
@@ -7380,7 +7389,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
   const adjust = h('div', { class: 'adj' },
     strength.pad,
     tonesEl,
-    h('div', { class: 'line', title: 'Turns every colour of the look round the wheel together' }, h('label', null, 'Hue'), hue),
+    h('div', { class: 'line', title: 'Turns every colour of the look round the wheel together' }, h('label', null, 'All hues'), hue),
     h('div', { class: 'line', title: 'How much colour the ground has, from grey to all of it' }, h('label', null, 'Strength'), strength),
     strength.gradLine,
     h('div', { class: 'line', title: 'How many colours Roll generates' }, h('label', null, 'Roll tones'), tones),

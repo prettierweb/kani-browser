@@ -2,6 +2,23 @@ const { app, BrowserWindow, WebContentsView, Tray, Notification, globalShortcut,
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+// A second launch only forwards argv. Do this before loading extensions and browser modules.
+app.setName('Kani');
+const arg = (name) => {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : null;
+};
+const SHOT = arg('shot');
+if (!SHOT && !app.requestSingleInstanceLock()) {
+  app.exit(0);
+  return;
+}
+// Kani.exe --quit: the Kani that is running quits the way the tray's Quit Kani does (tabs saved first), so a new
+// build can be put in without anyone clicking the tray. With no Kani running there is nothing to quit.
+if (!SHOT && process.argv.includes('--quit')) {
+  app.exit(0);
+  return;
+}
 const PAIRS = require('./ui/pairs.js');
 const pass = require('./pass.js');
 const cws = require('electron-chrome-web-store');
@@ -11,6 +28,8 @@ const menu = require('./menu.js');
 const sitelook = require('./sitelook.js');
 const read = require('./read.js');
 const tip = require('./tip.js');
+const dlToast = require('./dl-toast.js');
+const notifToast = require('./notif-toast.js');
 const chat = require('./chat.js');
 const { pathToFileURL } = require('url');
 // Feature modules load on first use, not at startup, so the window opens before they are parsed.
@@ -33,7 +52,6 @@ const localServers = lazy('./local-servers.js');
 const providers = lazy('./providers.js');
 const ai = lazy('./ai.js');
 
-app.setName('Kani');
 // kani-mail: the page a mail message is shown in (see mailPage). Its own origin, so a message can never reach Kani's UI.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kani-mail', privileges: { standard: true, secure: true } },
@@ -49,9 +67,8 @@ if (process.platform === 'linux') {
 } else {
   app.commandLine.appendSwitch('enable-features', 'FluentOverlayScrollbar,FluentScrollbar');
 }
-// Performance: HTTP/3 (QUIC), GPU rasterization, and parallel downloads.
-// Note: do NOT force --enable-zero-copy on Windows (unsupported on D3D11/ANGLE and deadlocks scroll compositing on WebGL/Canvas pages like claude.ai/explore).
-app.commandLine.appendSwitch('enable-quic');
+// Performance: GPU rasterization and parallel downloads.
+// Note: do NOT force --enable-zero-copy (deadlocks WebGL/Canvas scroll on Windows) or --enable-quic (causes HTTP/3 UDP stalls on x.com/GraphQL).
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-parallel-downloading');
 // Enable native middle-mouse-button joystick autoscroll on all platforms (disabled by default on Linux Chromium).
@@ -63,12 +80,6 @@ app.commandLine.appendSwitch('disable-features', 'FedCm');
 // The dev run gets its own ID, so a taskbar pin made from electron.exe can never swallow the real app.
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.seankani.browser' : 'com.seankani.browser.dev');
 
-const arg = (name) => {
-  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return hit ? hit.slice(name.length + 3) : null;
-};
-// Dev only: --shot=file.png [--do=overview|bar|marks|look|tile] takes a picture of the window and quits.
-const SHOT = arg('shot');
 // --do=bench with --shot: tools/bench.js reads the BENCH lines this prints (start-up times, requests seen and blocked, memory).
 const BENCH = !!SHOT && arg('do') === 'bench';
 const benchNet = { seen: 0, blocked: 0 };
@@ -83,7 +94,6 @@ const ONSCREEN = SHOT && arg('screen') ? String(arg('screen')) : '';
 const HIDDEN = !!(SHOT && arg('hidden'));
 // --profile=name keeps two screenshot runs at once from fighting over one temp profile.
 if (SHOT) app.setPath('userData', path.join(os.tmpdir(), 'kani-shot-profile' + (arg('profile') ? '-' + arg('profile').replace(/[^a-z0-9]/gi, '') : '')));
-if (!SHOT && !app.requestSingleInstanceLock()) app.exit(0);
 // Screenshot runs print errors instead of putting an error box on the screen.
 // A dead stdout/stderr (a terminal that closed, a launcher's pipe) must never become an endless error loop: swallow
 // the stream's error, and never log from the crash handler to a stream that is already throwing.
@@ -172,6 +182,7 @@ let setupSes = null; // gives a session Kani's rules (permissions, downloads); s
 // look are shared. Most of the code works on "the window in hand": win, order, activeId and the rest hold its
 // state, and enter(w) puts another window in hand, keeping the last one's state on its own record.
 const wins = new Set();
+let focusSerial = 0;
 let here = null;
 // Task groups (Sean 11-27, several models working at once): each task Kani gives gets a key, a label (model and
 // task) and a colour; Claude opens its tabs with that key (kani-mcp.js open, group), so they sit together in the
@@ -904,17 +915,31 @@ function keepWords(t) {
 
 // The last look of each site you visit, kept on this machine only, for the home page.
 const shotFile = (host) => path.join(app.getPath('userData'), 'shots', host.replace(/[^a-z0-9.-]/gi, '_') + '.jpg');
+const shotCache = new Map(); // host -> data:image/jpeg;base64,... (in-memory LRU so link clicks never block on fs.readFileSync)
+const shotWarm = (host) => {
+  if (!host || shotCache.has(host)) return;
+  shotCache.set(host, '');
+  fs.promises.readFile(shotFile(host)).then((buf) => {
+    if (buf && buf.length) {
+      shotCache.delete(host);
+      shotCache.set(host, 'data:image/jpeg;base64,' + buf.toString('base64'));
+      if (shotCache.size > 48) shotCache.delete(shotCache.keys().next().value);
+    }
+  }).catch(() => {});
+};
 function saveShot(url, jpeg) {
   const host = hostOf(url);
   if (!host || !isWeb(url)) return;
+  shotCache.delete(host);
+  shotCache.set(host, 'data:image/jpeg;base64,' + jpeg.toString('base64'));
+  if (shotCache.size > 48) shotCache.delete(shotCache.keys().next().value);
   fs.mkdir(path.dirname(shotFile(host)), { recursive: true }, () => fs.writeFile(shotFile(host), jpeg, () => {}));
 }
 const readShot = (host) => {
-  try {
-    return 'data:image/jpeg;base64,' + fs.readFileSync(shotFile(host)).toString('base64');
-  } catch {
-    return '';
-  }
+  if (!host) return '';
+  if (shotCache.has(host)) return shotCache.get(host) || '';
+  shotWarm(host);
+  return '';
 };
 
 function home() {
@@ -1268,7 +1293,21 @@ function askBox(o) {
 // picker window and writes what you chose to a file. Without Atrium, Windows' own windows open as before.
 // the installed Atrium (tools/release.ps1 in the atrium repo), else its test build
 const ATRIUM = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Atrium', 'Atrium.exe');
-const hasAtrium = () => { try { return fs.existsSync(ATRIUM); } catch { return false; } };
+let atriumCached = null;
+let atriumCheckedAt = 0;
+const refreshAtrium = () => {
+  atriumCheckedAt = Date.now();
+  fs.promises.access(ATRIUM).then(() => (atriumCached = true), () => (atriumCached = false));
+};
+const hasAtrium = () => {
+  if (atriumCached === null) {
+    try { atriumCached = fs.existsSync(ATRIUM); } catch { atriumCached = false; }
+    atriumCheckedAt = Date.now();
+  } else if (Date.now() - atriumCheckedAt > 30000) {
+    refreshAtrium();
+  }
+  return atriumCached;
+};
 // Show in folder: Atrium opens the folder with the file picked (a tab in the running one); Explorer without it
 function revealFile(p) {
   if (!hasAtrium()) return shell.showItemInFolder(p);
@@ -1281,7 +1320,45 @@ function revealFile(p) {
   } catch { shell.showItemInFolder(p); }
 }
 let pickDir = null; // the folder you last picked from opens next time
-function atriumPick(mode, o = {}) {
+function atriumPickPipe(payload) {
+  const tryOne = (pipeName) => new Promise((resolve, reject) => {
+    const sock = require('net').connect('\\\\.\\pipe\\' + pipeName);
+    let connected = false;
+    let buf = '';
+    const timer = setTimeout(() => { if (!connected) { sock.destroy(); reject(new Error('timeout')); } }, 180);
+    sock.on('connect', () => {
+      connected = true;
+      clearTimeout(timer);
+      sock.write(JSON.stringify(payload) + '\n', 'utf8');
+    });
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        sock.end();
+        try { resolve(JSON.parse(line).paths || []); } catch { resolve([]); }
+      }
+    });
+    sock.on('error', (err) => { clearTimeout(timer); reject(err); });
+    sock.on('close', () => { clearTimeout(timer); if (connected && !buf.includes('\n')) resolve([]); });
+  });
+  return tryOne('Atrium.Pick').catch(() => tryOne('Atrium.Pick.user'));
+}
+async function atriumPick(mode, o = {}) {
+  const dir = o.dir || pickDir || app.getPath('downloads');
+  try {
+    const paths = await atriumPickPipe({
+      mode,
+      multi: !!o.multi,
+      dir,
+      name: o.name || '',
+      exts: Array.isArray(o.exts) ? o.exts : [],
+      title: o.title || (mode === 'save' ? 'Save as' : mode === 'folder' ? 'Pick a folder' : 'Open'),
+    });
+    if (paths.length) pickDir = path.dirname(paths[0]);
+    return paths;
+  } catch {}
   return new Promise((resolve) => {
     const out = path.join(os.tmpdir(), `kani-pick-${process.pid}-${Date.now()}.json`);
     const args = ['--pick', mode, '--out', out];
@@ -1323,6 +1400,35 @@ const EXT_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif:
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', ogg: 'audio/ogg',
   pdf: 'application/pdf', json: 'application/json', txt: 'text/plain', csv: 'text/csv', html: 'text/html', zip: 'application/zip' };
 ipcMain.on('page:hasAtrium', (e) => { e.returnValue = hasAtrium(); });
+// Unified single-roundtrip preload bootstrap: replaces 4 separate sendSync calls (early tint, ad hide, farble key, Atrium check)
+// on every page navigation so renderer startup and the main process aren't stalled by 4 sequential sync IPC hops.
+ipcMain.on('page:boot', (e, href) => {
+  let early = false;
+  let hide = '';
+  let farble = 0;
+  const f = e.senderFrame;
+  const isTop = !!(f && !f.parent);
+  try {
+    const t = [...tabs.values()].find((x) => x.view.webContents === e.sender);
+    const url = (typeof href === 'string' && isWeb(href) && href) || (f && f.url) || '';
+    if (isTop && t && !t.app && isWeb(url) && lookOf(url) === 'tint') {
+      const pal = lookPal(t.w);
+      early = { src: sitelook.source(), pal, ground: sitelook.ground(pal) };
+    }
+    if (isTop && settings.shields !== false && !process.argv.includes('--nocosmetic') && /^https?:/.test(url)) {
+      if (t && !t.app && !(settings.light || []).includes(hostOf(url)) && !shieldsOff(url, true)) {
+        hide = shield.HIDE;
+      }
+    }
+    if (isTop && settings.shields !== false) {
+      const at = (x) => (x ? (isWeb(x.url) ? x.url : x.origin) : '');
+      const topUrl = at(f && f.top) || e.sender.getURL();
+      const skipFarble = /(^|\.)(x\.com|twitter\.com)$/i.test(hostOf(topUrl));
+      if (!skipFarble) farble = harden.key(e.sender.session, topUrl, at(f), shield.site, shieldsOff);
+    }
+  } catch {}
+  e.returnValue = { early, hide, farble, atrium: isTop ? hasAtrium() : false };
+});
 // A page asks, before anything of it is drawn, whether Kani will tint it (tab-preload.js then holds it back until the
 // tint is on). Only a tab's own top page.
 // href: the page's own word for where it is. This early the frame can still carry the last page's address (or
@@ -1346,7 +1452,11 @@ ipcMain.on('page:farble', (e) => {
     const f = e.senderFrame;
     // a frame with no address of its own (about:blank, blob:) is the site that made it
     const at = (x) => (x ? (isWeb(x.url) ? x.url : x.origin) : '');
-    if (settings.shields !== false) k = harden.key(e.sender.session, at(f && f.top) || e.sender.getURL(), at(f), shield.site, shieldsOff);
+    const topUrl = at(f && f.top) || e.sender.getURL();
+    // x.com / twitter.com sign GraphQL requests using canvas pixel readback (x-client-transaction-id);
+    // farbling canvas pixels causes GraphQL 404/403 stalls ("Something went wrong. Try reloading.").
+    const skipFarble = /(^|\.)(x\.com|twitter\.com)$/i.test(hostOf(topUrl));
+    if (settings.shields !== false && !skipFarble) k = harden.key(e.sender.session, topUrl, at(f), shield.site, shieldsOff);
   } catch {}
   e.returnValue = k;
 });
@@ -1389,15 +1499,35 @@ ipcMain.handle('page:pickFiles', async (e, o) => {
   }
   return files;
 });
-// "Save ... as": Atrium's save window names the file, then the download goes there
+// "Save ... as": Atrium's warm picker (~25ms over Atrium.Pick pipe) when installed, native OS save dialog otherwise.
 let saveTo = null;
 async function saveAs(wc, url) {
   let name = 'download';
-  try { name = decodeURIComponent(path.basename(new URL(url).pathname)) || name; } catch {}
+  try {
+    const u = new URL(url);
+    name = decodeURIComponent(path.basename(u.pathname)) || name;
+    if (!path.extname(name)) {
+      const fmt = u.searchParams.get('format');
+      if (fmt && /^[a-z0-9]{2,5}$/i.test(fmt)) name += '.' + fmt.toLowerCase();
+    }
+  } catch {}
   name = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-  const [p] = await atriumPick('save', { name, dir: pickDir || app.getPath('downloads'), title: 'Save as' });
-  if (!p) return;
-  saveTo = p;
+  if (hasAtrium()) {
+    const [p] = await atriumPick('save', { name, dir: pickDir || app.getPath('downloads'), title: 'Save as' });
+    if (!p || !wc || wc.isDestroyed()) return;
+    saveTo = p;
+    wc.downloadURL(url);
+    return;
+  }
+  const owner = [...tabs.values()].find((t) => wc && t.view.webContents === wc);
+  const parent = (owner && owner.w && owner.w.win && !owner.w.win.isDestroyed()) ? owner.w.win : (W && !W.isDestroyed() ? W : undefined);
+  const r = await dialog.showSaveDialog(parent, {
+    title: 'Save as',
+    defaultPath: path.join(pickDir || app.getPath('downloads'), name),
+  });
+  if (r.canceled || !r.filePath || !wc || wc.isDestroyed()) return;
+  pickDir = path.dirname(r.filePath);
+  saveTo = r.filePath;
   wc.downloadURL(url);
 }
 
@@ -1731,14 +1861,34 @@ function pushNotif(n) {
   const unread = notifs.filter((x) => x.unread).length;
   const mode = settings.notifMode || 'bell';
   each((w) => w.win.webContents.send('cmd', 'notif', { item, unread, mode }));
-  if (mode === 'desktop' && Notification.isSupported()) {
+  if (mode === 'desktop') {
     try {
-      const osn = new Notification({ title: `${item.who} (${item.site})`, body: item.body || item.project });
-      osn.on('click', () => {
-        if (item.tabId && tabs.has(item.tabId)) activate_(item.tabId);
-        else if (item.url) createTab(item.url);
+      notifToast.show({
+        kicker: item.site || 'Kani',
+        title: item.who,
+        body: item.body || item.project,
+        look: shownTones(),
+        clickable: true,
+        ttl: 6500,
+        onAct: (act) => {
+          if (act !== 'click') return;
+          if (item.tabId && tabs.has(item.tabId)) {
+            const t = tabs.get(item.tabId);
+            if (t && t.w && t.w.win && !t.w.win.isDestroyed()) {
+              enter(t.w);
+              if (t.w.win.isMinimized()) t.w.win.restore();
+              t.w.win.focus();
+            }
+            activate_(item.tabId);
+          } else if (item.url) {
+            if (W && !W.isDestroyed()) {
+              if (W.isMinimized()) W.restore();
+              W.focus();
+            }
+            createTab(item.url);
+          }
+        },
       });
-      osn.show();
     } catch {}
   }
 }
@@ -2443,21 +2593,52 @@ function askAiWorkspace(client, url) {
   if (!w || w.win.isDestroyed()) return Promise.resolve('here');
   let resolve;
   const promise = new Promise((r) => (resolve = r));
-  const timer = setTimeout(() => {
-    if (aiPromptWait && aiPromptWait.resolve === resolve) {
-      aiPromptWait = null;
-      if (!w.win.isDestroyed()) w.win.webContents.send('cmd', 'ai-prompt-close');
-      resolve('cancel');
-    }
-  }, 45000);
-  aiPromptWait = { resolve, timer, promise, w };
+  const toastId = 'ai-workspace-prompt';
+  const finish = (choice) => {
+    if (!aiPromptWait || aiPromptWait.resolve !== resolve) return;
+    clearTimeout(aiPromptWait.timer);
+    aiPromptWait = null;
+    notifToast.dismiss(toastId);
+    if (!w.win.isDestroyed()) w.win.webContents.send('cmd', 'ai-prompt-close');
+    resolve(choice);
+  };
+  const timer = setTimeout(() => finish('cancel'), 120000);
+  aiPromptWait = { resolve, timer, promise, w, finish };
   w.win.webContents.send('cmd', 'ai-prompt', { client: String(client || 'AI agent'), url: String(url || '').slice(0, 120) });
+  // Always-on-top clickable desktop toast so the prompt is reachable even when Kani is behind T3 Code or minimized.
+  notifToast.show({
+    id: toastId,
+    kicker: 'Kani · AI Workspace',
+    title: `${String(client || 'AI agent')} wants to open a tab`,
+    body: String(url || '').slice(0, 120),
+    urgent: true,
+    persistent: true,
+    clickable: false,
+    look: shownTones(),
+    buttons: [
+      { id: 'ai', label: 'AI Workspace', kind: 'primary' },
+      { id: 'here', label: 'This window' },
+      { id: 'cancel', label: 'Cancel', kind: 'subtle' },
+    ],
+    onAct: (act) => finish(act === 'ai' || act === 'here' ? act : 'cancel'),
+  });
   return promise;
 }
+let pushSoonTimer = null;
 function push() {
   if (holdPush) return;
+  if (pushSoonTimer) { clearTimeout(pushSoonTimer); pushSoonTimer = null; }
   each(() => win.webContents.send('state', snapshot()));
   saveState();
+}
+// Coalesced push for rapid page-load metadata events (title, favicon, theme-color, loading) so a burst of 10 events
+// during a tab load triggers 1 snapshot() + UI render instead of 10.
+function pushSoon() {
+  if (holdPush || pushSoonTimer) return;
+  pushSoonTimer = setTimeout(() => {
+    pushSoonTimer = null;
+    if (!holdPush) push();
+  }, 32);
 }
 
 function cmd(name, a) {
@@ -2500,6 +2681,8 @@ function layoutViews() {
       continue;
     }
     const r = rects[id] || (shown.size === 1 ? fullRect : null);
+    // While a new split layout is waiting for ui:rects from the renderer, never hide an already-visible shown tab.
+    if (shown.has(id) && !r && !cover && t.view.getVisible() && !!t.url && !t.app && (!htmlFullscreen || id === activeId)) continue;
     // Full screen (F11 or a page's own) is the one page you are on: the others beside it in a tiled set step away,
     // they stayed on screen under it and showed through a see-through (Clear) page.
     const wanted = shown.has(id) && !!r && !!t.url && !t.app && (!htmlFullscreen || id === activeId);
@@ -2559,7 +2742,8 @@ async function capture(id, thumbnailOnly = false) {
   try {
     const img = await Promise.race([t.view.webContents.capturePage(), new Promise((r) => setTimeout(() => r(null), 500))]);
     if (!img || img.isEmpty() || tabs.get(id) !== t || t.url !== url) return null;
-    const small = img.resize({ width: Math.min(1280, img.getSize().width), quality: 'best' }).toJPEG(82);
+    const targetW = thumbnailOnly ? Math.min(640, img.getSize().width) : Math.min(1280, img.getSize().width);
+    const small = img.resize({ width: targetW, quality: thumbnailOnly ? 'good' : 'best' }).toJPEG(thumbnailOnly ? 74 : 82);
     t.snap = 'data:image/jpeg;base64,' + small.toString('base64');
     if (!t.w.private) saveShot(t.url, small);
     if (thumbnailOnly) return t.snap;
@@ -2676,21 +2860,21 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   on('page-title-updated', (_e, text) => {
     t.title = text;
     visit(t.url, text);
-    push();
+    pushSoon();
   });
   on('did-change-theme-color', (_e, color) => {
     t.theme = color || '';
-    push();
+    pushSoon();
   });
   on('page-favicon-updated', (_e, list) => {
     t.favicon = list[0] || '';
     tintTab(t);
     if (t.favicon && hostOf(t.url) && !t.w.private) icons[hostOf(t.url)] = t.favicon;
-    push();
+    pushSoon();
   });
   on('did-start-loading', () => {
     t.loading = true;
-    push();
+    pushSoon();
   });
   // Hover preconnect: warm DNS + TLS the instant you hover a link so clicking feels instant.
   let lastPre = '';
@@ -2755,17 +2939,17 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   on('did-stop-loading', () => {
     t.loading = false;
     if (t.watchId) videoWatch.watch(t);
-    push();
+    pushSoon();
     clearTimeout(t.thumbnailTimer);
     clearTimeout(t.indexTimer);
     t.thumbnailTimer = setTimeout(() => {
       if (live(t) && !t.loading && !t.lazy && !t.w.win.isDestroyed() && !t.w.win.isMinimized()) capture(id, true);
-    }, 600);
+    }, 1200);
     t.indexTimer = setTimeout(() => {
       if (!t.loading && !t.lazy && tabs.get(id) === t) keepWords(t);
     }, 1800);
     // what language the page is in, so one in another language can offer Translate
-    if (isWeb(t.url) && !t.tr) Tr.pageLang(wc).then((l) => { if (l !== t.lang) (t.lang = l, push()); });
+    if (isWeb(t.url) && !t.tr) Tr.pageLang(wc).then((l) => { if (l !== t.lang) (t.lang = l, pushSoon()); });
   });
   // A page asks to be kept ("Leave site? Changes you made may not be saved").
   // Being put to sleep, it simply is: sleep backs off, the page stays as it was, and nobody is asked. These were two
@@ -4125,15 +4309,49 @@ function tabMenu(id, pos) {
   const others = own.filter((x) => x !== id);
   const right = t.pin ? [] : own.slice(own.indexOf(id) + 1);
   const spots = wsList().filter((x) => x.id !== (t.ws || 'main'));
-  const items = [
-    { label: 'Reload', hint: keyOf('reload'), enabled: !!t.url && !t.app, click: () => reloadTab(t) },
-    { label: wc.isAudioMuted() ? 'Unmute tab' : 'Mute tab', enabled: !t.app, click: () => muteTab(id) },
-    { label: 'Duplicate', enabled: !!t.url, click: () => createTab(t.url, { at: at + 1 }) },
-    { label: 'Sleep tab', hint: t.asleep ? 'asleep' : '', enabled: canSleep(id), click: () => sleepNow([id]) },
-    { label: 'Sleep other tabs', enabled: others.some(canSleep), click: () => sleepNow(others) },
+  const aiW = getAiWindow();
+  const inAi = !!(t.w && t.w === aiW);
+  const otherWins = [...wins].filter((w) => w !== t.w && !w.win.isDestroyed() && !!w.private === !!t.w.private);
+  const regularWin = otherWins.find((w) => w !== aiW);
+  const sendToAi = () => {
+    let dest = getAiWindow();
+    if (!dest) {
+      dest = newWindow(false);
+      dest.isAiDedicated = true;
+      aiWindow = dest;
+      each((x) => { enter(x); push(); });
+    }
+    tabOut(id, null, dest);
+  };
+  const sendToMain = () => {
+    const dest = regularWin || newWindow(false);
+    tabOut(id, null, dest);
+  };
+  const marks = markItems(t);
+  const colourSub = colourItems(t);
+  const moreSub = [
+    ...(t.url && !t.app ? [{ label: 'View as a phone', submenu: phoneItems(id) }] : []),
     { label: 'Give the AI a task…', hint: 'Ctrl+Shift+E', click: () => cmd('bar', 'claude') },
     { type: 'separator' },
-    { label: t.pin ? 'Unpin from Essentials' : 'Pin to Essentials', hint: t.pin ? '' : 'in every workspace', enabled: !!t.url, click: () => pinTab(id, !t.pin) },
+    { label: 'Sleep tab', hint: t.asleep ? 'asleep' : '', enabled: canSleep(id), click: () => sleepNow([id]) },
+    { label: 'Sleep other tabs', enabled: others.some(canSleep), click: () => sleepNow(others) },
+  ];
+  const winSub = [
+    ...otherWins.map((w, idx) => {
+      const label = w === aiW ? 'AI Workspace' : `Window ${idx + 1}`;
+      return { label, click: () => tabOut(id, null, w) };
+    }),
+    ...(otherWins.length ? [{ type: 'separator' }] : []),
+    { label: 'New window', enabled: order.length > 1, click: () => tabOut(id, null) },
+  ];
+  const items = [
+    { label: 'Reload', hint: keyOf('reload'), enabled: !!t.url && !t.app, click: () => reloadTab(t) },
+    { label: 'Duplicate', enabled: !!t.url, click: () => createTab(t.url, { at: at + 1 }) },
+    { label: wc.isAudioMuted() ? 'Unmute tab' : 'Mute tab', enabled: !t.app, click: () => muteTab(id) },
+    { label: t.pin ? 'Unpin from Essentials' : 'Pin to Essentials', enabled: !!t.url, click: () => pinTab(id, !t.pin) },
+    { label: 'Copy address', enabled: !!t.url && !t.app, click: () => clipboard.writeText(t.url) },
+    { type: 'separator' },
+    ...(t.w && !t.w.private ? [{ label: inAi ? 'Send to Main window' : 'Send to AI Workspace', click: () => (inAi ? sendToMain() : sendToAi()) }] : []),
     ...(t.pin ? [] : [{ label: 'Move to workspace', submenu: [
       ...spots.map((x) => ({ label: x.name, dot: x.color || true, click: () => moveTab(id, x.id) })),
       { label: 'New workspace…', enabled: wsList().length < WS_MAX, click: async () => {
@@ -4141,33 +4359,29 @@ function tabMenu(id, pos) {
         if (made) moveTab(id, made.id);
       } },
     ] }]),
-    { type: 'separator' },
-    ...colourItems(t),
-    { type: 'separator' },
-    { label: 'Move to a new window', enabled: order.length > 1, click: () => tabOut(id, null) },
-    ...(t.url && !t.app ? [{ label: 'View as a phone', submenu: phoneItems(id) }] : []),
-    { label: 'Copy address', enabled: !!t.url && !t.app, click: () => clipboard.writeText(t.url) },
-    { type: 'separator' },
+    { label: 'Move to window', submenu: winSub },
   ];
   const tiles = !t.pin && !isPin(activeId);
   if (tiles && id !== activeId && !shown.includes(id) && shown.length < MAX_TILES) {
-    items.push({ label: 'Tile with the page you\'re on', submenu: [
+    items.push({ label: 'Tile with current tab', submenu: [
       { label: 'On the right', hint: 'Shift+click', click: () => splitTile(id, activeId, 'right') },
       { label: 'On the left', click: () => splitTile(id, activeId, 'left') },
       { label: 'Above', click: () => splitTile(id, activeId, 'top') },
       { label: 'Below', click: () => splitTile(id, activeId, 'bottom') },
     ] });
   }
-  if (tiles && id !== activeId && !shown.includes(id) && shown.length > 1) items.push({ label: 'Put in place of the page you\'re on', click: () => splitTile(id, activeId, 'center') });
-  if (t.group) items.push({ label: 'Stop tiling this tab', click: () => cmd('untile', id) });
-  if (t.group) items.push({ label: 'Stop tiling all of these', click: () => {
+  if (tiles && id !== activeId && !shown.includes(id) && shown.length > 1) items.push({ label: 'Swap with current tab', click: () => splitTile(id, activeId, 'center') });
+  if (t.group) items.push({ label: 'Untile this tab', click: () => cmd('untile', id) });
+  if (t.group) items.push({ label: 'Untile all in group', click: () => {
     const g = t.group;
     for (const x of tabs.values()) if (x.group === g) x.group = 0;
     push();
   } });
   items.push(
     { type: 'separator' },
-    ...markItems(t),
+    ...(colourSub.length ? [{ label: 'Tab colour', submenu: colourSub }] : []),
+    ...(marks.length === 1 ? marks : marks.length > 1 ? [{ label: 'Bookmark', submenu: marks }] : []),
+    { label: 'More', submenu: moreSub },
     { type: 'separator' },
     { label: 'Close', hint: 'Ctrl+W', click: () => closeTab(id) },
     { label: 'Close other tabs', enabled: others.length > 0, click: () => others.forEach(closeTab) },
@@ -4892,13 +5106,14 @@ let tintSeq = 0;
 let retinting = false;
 let retintAgain = false;
 async function syncTabLook(t, look, pal, ms = 1200) {
-  if (!t || t.lazy || t.app || t.view.webContents.isDestroyed()) return;
+  if (!live(t) || t.lazy || t.app) return;
   const wc = t.view.webContents;
   const gen = (t.lookGen = (t.lookGen || 0) + 1);
+  const current = () => t.lookGen === gen && live(t) && t.view.webContents === wc;
   if (look === 'off') {
     try { wc.send('page:untint'); } catch {}
     await inTime(sitelook.clear(wc), ms);
-    if (t.lookGen !== gen || wc.isDestroyed()) return;
+    if (!current()) return;
     t.appliedLook = 'off';
     viewGround(t, 'off');
     return;
@@ -4906,14 +5121,14 @@ async function syncTabLook(t, look, pal, ms = 1200) {
   viewGround(t, look);
   if (t.appliedLook && t.appliedLook !== look) {
     await inTime(sitelook.clear(wc), ms);
-    if (t.lookGen !== gen || wc.isDestroyed()) return;
+    if (!current()) return;
   }
   const sample = glassByWindow.get(t.w);
   if (pal.see === 'clear' || pal.glass) pal = { ...pal, glass: sample?.color };
   const started = performance.now();
   const result = await inTime(sitelook.apply(wc, look, pal), ms);
   if (t.lookGen === gen) t.lookTiming = { ms: Math.round(performance.now() - started), failed: result === false, at: Date.now(), look };
-  if (t.lookGen !== gen || wc.isDestroyed()) return;
+  if (!current()) return;
   t.appliedLook = look;
   if (look === 'tint' && settings.material === 'clear') pushGlass(t);
 }
@@ -4927,7 +5142,7 @@ async function retint() {
       const shownSet = new Set(each(() => shownIds()).flat());
       const vis = [], bg = [];
       for (const [id, t] of tabs) {
-        if (t.lazy || t.app || t.view.webContents.isDestroyed() || lookOf(t.url) !== 'tint') continue;
+        if (t.lazy || t.app || !live(t) || lookOf(t.url) !== 'tint') continue;
         (shownSet.has(id) || t.view.getVisible() ? vis : bg).push(t);
       }
       // Paint all visible/tiled tabs first so rapid theme rolls stay in lockstep across every visible pane.
@@ -4947,7 +5162,7 @@ async function retint() {
 // nothing; any other tinted page the look's ground, which is also what shows while the page is held back until its
 // tint is on (tab-preload.js); an untinted page white, as sites expect.
 function viewGround(t, look) {
-  if (!t || t.view.webContents.isDestroyed()) return;
+  if (!live(t)) return;
   t.view.setBackgroundColor(look !== 'tint' ? '#ffffff' : seeThrough() ? '#00000000' : shownTones().a);
   tellDark(t, look === 'tint');
 }
@@ -5044,7 +5259,7 @@ function pageMenu(id, p) {
       } },
       { label: 'Copy link', click: () => clipboard.writeText(p.linkURL) },
       { label: 'Save link as a file', click: () => wc.downloadURL(p.linkURL) },
-      ...(hasAtrium() ? [{ label: 'Save link as…', click: () => saveAs(wc, p.linkURL) }] : []),
+      { label: 'Save link as…', click: () => saveAs(wc, p.linkURL) },
       { type: 'separator' },
     );
   }
@@ -5053,7 +5268,7 @@ function pageMenu(id, p) {
       { label: 'Open image in new tab', click: () => createTab(p.srcURL) },
       { label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) },
       { label: 'Save image', click: () => wc.downloadURL(p.srcURL) },
-      ...(hasAtrium() ? [{ label: 'Save image as…', click: () => saveAs(wc, p.srcURL) }] : []),
+      { label: 'Save image as…', click: () => saveAs(wc, p.srcURL) },
       { type: 'separator' },
     );
   }
@@ -5192,7 +5407,7 @@ function createWindow(init = {}) {
   enter(w);
   const W = w.win;
   // Load the hint page now, so the first hover shows its hint on the same frame as the rest.
-  if (!SHOT) tip.prepare(W);
+  if (!SHOT) (tip.prepare(W), dlToast.prepare(W));
   applyLook();
   menu.setSfx(sfx);
   W.on('close', () => {
@@ -5215,6 +5430,7 @@ function createWindow(init = {}) {
   W.on('responsive', () => troubleNote('ui answering again'));
   for (const ev of ['moved', 'resized', 'maximize', 'unmaximize']) W.on(ev, saveState);
   W.on('focus', () => {
+    w.lastFocus = ++focusSerial;
     enter(w);
     if (process.platform === 'win32' && settings.material === 'clear' && !W.isDestroyed()) {
       try { W.setBackgroundMaterial('acrylic'); } catch {}
@@ -5225,8 +5441,8 @@ function createWindow(init = {}) {
   // Hiding the hint on blur/move/resize made it flash: showing the hint's own window blurs the browser on Wayland,
   // and the compositor can report a move at the same time. The hint hides when the pointer moves away or the window
   // is minimized; leaving it a moment longer is better than showing it for one frame.
-  W.on('minimize', () => tip.hide());
-  W.on('close', () => tip.close());
+  W.on('minimize', () => (tip.hide(), dlToast.hide(W)));
+  W.on('close', () => (tip.close(), dlToast.close(W)));
   W.on('enter-full-screen', () => {
     enter(w);
     if (htmlFullscreen && !W.isDestroyed()) W.webContents.executeJavaScript("document.body.classList.add('fs')").catch(() => {});
@@ -5253,7 +5469,7 @@ function createWindow(init = {}) {
     }
     // --quiet: opened by a rebuild while Sean may be in a full-screen game; shown without taking the keyboard, so the
     // game is not tabbed out. A window that was maximized fills its screen the first time he comes to it.
-    if (process.argv.includes('--quiet') || init.quiet) {
+    if (!init.links?.length && (process.argv.includes('--quiet') || init.quiet)) {
       W.showInactive();
       if (init.max) W.once('focus', () => W.maximize());
       return;
@@ -5373,7 +5589,7 @@ function newWindow(priv) {
 // A tab dragged out of its window: let go over another Kani window and it joins that one; anywhere else it
 // becomes a window of its own there (the other monitor too). The page keeps running, nothing reloads.
 // pt: where it was let go, in screen points; null (the tab menu) puts the new window just off this one.
-function tabOut(id, pt) {
+function tabOut(id, pt, targetWin) {
   const t = tabs.get(id);
   if (!t) return;
   const from = t.w;
@@ -5381,7 +5597,12 @@ function tabOut(id, pt) {
   // A pane in the corner belongs to this window; the tab starts fresh in its next one.
   if (t.pipFloat || t.pipInline) pipReturn(t);
   const inside = (b) => pt.x >= b.x && pt.x < b.x + b.width && pt.y >= b.y && pt.y < b.y + b.height;
-  const to = pt ? [...wins].find((w) => w !== from && !!w.private === !!from.private && !w.win.isDestroyed() && !w.win.isMinimized() && inside(w.win.getBounds())) : null;
+  const to =
+    targetWin && targetWin !== from && !targetWin.win.isDestroyed()
+      ? targetWin
+      : pt
+        ? [...wins].find((w) => w !== from && !!w.private === !!from.private && !w.win.isDestroyed() && !w.win.isMinimized() && inside(w.win.getBounds()))
+        : null;
   const max = win.isMaximized();
   const nb = win.getNormalBounds();
   const area = pt ? screen.getDisplayNearestPoint(pt).workArea : null;
@@ -5693,6 +5914,7 @@ function setupIpc() {
     // A window opens with the tabs it had last time (only once: a reloaded UI keeps what it has).
     const init = here.init || {};
     here.init = null;
+    const links = init.links || [];
     holdPush++;
     try {
     if (!order.length && init.restore) {
@@ -5706,7 +5928,7 @@ function setupIpc() {
         const pin = !!s.pin && !!s.url;
         const group = s.group && !pin ? (groups[s.group] = groups[s.group] || nextGroup++) : 0;
 
-        const made = createTab(s.url, { activate: false, lazy: (!SHOT || !!arg('lazy')) && i !== (init.active || 0), title: s.title || '', group, pin, ws: typeof s.ws === 'string' && known.has(s.ws) ? s.ws : 'main' });
+        const made = createTab(s.url, { activate: false, lazy: links.length > 0 || ((!SHOT || !!arg('lazy')) && i !== (init.active || 0)), title: s.title || '', group, pin, ws: typeof s.ws === 'string' && known.has(s.ws) ? s.ws : 'main' });
         if (s.color) tabs.get(made).color = String(s.color);
       });
       tidyGroups();
@@ -5722,7 +5944,7 @@ function setupIpc() {
           if (g && ids.every((id) => tabs.get(id) && tabs.get(id).group === g)) trees.set(g, t);
         } catch {}
       }
-      if (order.length) {
+      if (order.length && !links.length) {
         // the tab you were on last time, if it is in the workspace the window was in; else that workspace's first
         const want = order[Math.max(0, Math.min(SHOT ? 0 : init.active || 0, order.length - 1))];
         const mine = visIds();
@@ -5730,10 +5952,9 @@ function setupIpc() {
         else if (wsIds()[0] || mine[0]) activate_(wsIds()[0] || mine[0]);
         else createTab('');
       }
-      // Opened by double-clicking a file: that file is the tab you land on.
-      const first = SHOT || !init.first ? null : handed(process.argv);
-      if (first) createTab(first);
     }
+    // Even with restore disabled or safe boot active, deliver every launch exactly once.
+    for (const url of links) createTab(url);
     } finally {
       holdPush--;
     }
@@ -6486,9 +6707,11 @@ function setupIpc() {
   on('claude:halt', () => claudeHalt());
   on('ai:prompt-reply', (choice) => {
     if (!aiPromptWait) return;
+    if (aiPromptWait.finish) return aiPromptWait.finish(choice);
     const { resolve, timer } = aiPromptWait;
     aiPromptWait = null;
     clearTimeout(timer);
+    notifToast.dismiss('ai-workspace-prompt');
     resolve(choice);
   });
   on('ai:window', (op) => {
@@ -6797,6 +7020,8 @@ function shotRun() {
     // --resize=1300x760 changes the window's size at --resizeat ms (8000 if not given): a move to another monitor
     if (arg('resize')) setTimeout(() => !win.isDestroyed() && win.setSize(...String(arg('resize')).split('x').map((n) => Math.max(300, +n || 0))), +arg('resizeat') || 8000);
     tip.setTest(true);
+    dlToast.setTest(true);
+    notifToast.setTest(true);
     // Test runs are silent. --do=sounds plays every sound once (run it with --mute-audio) and prints any that throw.
     settings.sound = act === 'sounds' ? 60 : 0;
     if (act === 'sounds') setTimeout(() => win.webContents.executeJavaScript(`(() => { const bad = []; let st = ''; for (const n of Sound.names()) { try { st = Sound.raw(n, 3); } catch (x) { bad.push(n + ': ' + x.message); } } return 'audio ' + st + ', failed: ' + (bad.join('; ') || 'none') })()`).then((r) => console.log('sounds:', r), (e) => console.log('sounds error:', String(e))), 4500);
@@ -8029,20 +8254,44 @@ function handed(argv) {
   }
   return null;
 }
+// Focus events track actual use. Background IPC also changes "here", so it cannot
+// tell us where a link from a different app belongs.
+function externalTarget() {
+  const reserved = new Set([getAiWindow(), ...Array.from(taskGroups.values(), g => g.w)]);
+  let best;
+  for (const w of wins) {
+    if (w.private || reserved.has(w) || w.win.isDestroyed()) continue;
+    if (w.win.isFocused()) return w;
+    if (!best || (w.lastFocus || 0) > (best.lastFocus || 0)) best = w;
+  }
+  return best;
+}
+function openExternalTab(url) {
+  let w = externalTarget();
+  if (!w) {
+    ensureMain();
+    w = externalTarget() || newWindow(false);
+  }
+  const target = w.win;
+  // Queue until the tab strip is ready. Creating a tab early skips session restore.
+  if (w.init) {
+    if (url) (w.init.links ||= []).push(url);
+    w.init.quiet = false;
+    if (!target.isVisible() && !target.isMinimized()) return;
+  } else if (url) {
+    enter(w);
+    createTab(url);
+  }
+  // app.focus() can raise the AI window and synchronously change the global win.
+  if (target.isDestroyed()) return;
+  if (target.isMinimized()) target.restore();
+  if (!target.isVisible()) target.show();
+  target.moveTop();
+  target.focus();
+}
 app.on('second-instance', (_e, argv) => {
-  if (openApp(argv)) return;
-  ensureMain();
-  const w = [...wins].find((x) => !x.win.isDestroyed());
-  if (!w) return;
-  enter(w);
-  if (win.isMinimized()) win.restore();
-  // handed a link or file by another app (T3's "Open in Kani"): come to the front, not just flash in the taskbar
-  app.focus({ steal: true });
-  win.moveTop();
-  win.focus();
-  // A web address or a local .html file handed to Kani.exe opens as a new tab.
-  const url = handed(argv);
-  if (url) createTab(url);
+  if (argv.includes('--quit')) return app.quit();
+  if (!openApp(argv)) openExternalTab(handed(argv));
 });
 
 // The browser window, made now if only app windows were open.
@@ -8330,6 +8579,12 @@ function otherCompany(d, origin) {
 
 app.whenReady().then(async () => {
   mark('app-ready');
+  // Names are looked up by Windows, not by Chromium's own resolver. Chromium asks the PC's DNS servers in the order
+  // they are listed and waits a second on one that never answers before trying the next; it forgets which one was
+  // dead after a minute or two of quiet. On Sean's network the first one listed (the router's IPv6 address) never
+  // answers, so the first new site after every pause sat for a second before anything loaded (measured 12-14:
+  // 1060 ms against 60 ms). Windows keeps track of the dead server itself.
+  if (process.platform === 'win32') app.configureHostResolver({ enableBuiltInResolver: false });
   Menu.setApplicationMenu(null);
   setupSes = (ses) => {
   // Kani Shields: tracking parameters come off a page's address and http becomes https before the request leaves.
@@ -8338,23 +8593,29 @@ app.whenReady().then(async () => {
   // Unified request headers: Google sign-in Firefox UA + Kani Shields (Sec-GPC: 1 + cross-origin Referrer trim).
   ses.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (d, cb) => {
     const headers = { ...d.requestHeaders };
-    if (/^https:\/\/accounts\.google\.com\//i.test(d.url)) {
-      for (const k of Object.keys(headers)) if (/^(sec-ch-ua|user-agent$)/i.test(k)) delete headers[k];
-      headers['User-Agent'] = FIREFOX;
+    const isGoogleAuth = /^https:\/\/accounts\.google\.com\//i.test(d.url);
+    const stripCookie = otherCompany(d, headers.Origin || headers.origin);
+    const shieldsOn = settings.shields !== false;
+    let refKey = '';
+    for (const k of Object.keys(headers)) {
+      const low = k.toLowerCase();
+      if (isGoogleAuth && (low === 'user-agent' || low.startsWith('sec-ch-ua'))) { delete headers[k]; continue; }
+      if (stripCookie && low === 'cookie') { delete headers[k]; continue; }
+      if (shieldsOn) {
+        if (low === 'device-memory' || low === 'sec-ch-device-memory') headers[k] = '8';
+        else if (low === 'referer') refKey = k;
+      }
     }
-    // cookies stay home when a page asks another company for something (harden.js thirdParty)
-    if (otherCompany(d, headers.Origin || headers.origin)) for (const k of Object.keys(headers)) if (/^cookie$/i.test(k)) delete headers[k];
-    if (settings.shields !== false) {
+    if (isGoogleAuth) headers['User-Agent'] = FIREFOX;
+    if (shieldsOn) {
       headers['Sec-GPC'] = '1';
-      // a site that asked for the memory hint gets what the page is told (tab-preload.js farble)
-      for (const k of Object.keys(headers)) if (/^(sec-ch-)?device-memory$/i.test(k)) headers[k] = '8';
-      const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
       if (refKey && headers[refKey]) {
-        try {
-          const refU = new URL(headers[refKey]);
-          const dstU = new URL(d.url);
-          if (refU.origin !== dstU.origin) headers[refKey] = refU.origin + '/';
-        } catch {}
+        const ref = headers[refKey];
+        const s1 = ref.indexOf('/', 8);
+        const s2 = d.url.indexOf('/', 8);
+        const refOrigin = s1 > 0 ? ref.slice(0, s1) : ref;
+        const dstOrigin = s2 > 0 ? d.url.slice(0, s2) : d.url;
+        if (refOrigin !== dstOrigin) headers[refKey] = refOrigin + '/';
       }
     }
     cb({ requestHeaders: headers });
@@ -8525,6 +8786,22 @@ app.whenReady().then(async () => {
     if (dls.length > 60) dls.length = 60;
     dlLive.set(d.id, item);
     sfx('downStart');
+    const toastWin = (owner && owner.w && owner.w.win && !owner.w.win.isDestroyed()) ? owner.w.win : (W && !W.isDestroyed() ? W : null);
+    const toastAct = (act, id) => {
+      const target = dls.find((x) => x.id === id);
+      if (act === 'all') {
+        if (owner) enter(owner.w);
+        cmd('downloads:show');
+        return;
+      }
+      if (!target) return;
+      if (act === 'open') shell.openPath(target.path);
+      else if (act === 'show') revealFile(target.path);
+      else if (act === 'cancel' && dlLive.has(id)) dlLive.get(id).cancel();
+    };
+    const updateToast = () => {
+      if (toastWin && !toastWin.isDestroyed()) dlToast.show(toastWin, d, shownTones(), toastAct);
+    };
     let last = 0;
     let lastGot = 0;
     item.on('updated', () => {
@@ -8540,6 +8817,7 @@ app.whenReady().then(async () => {
         last = Date.now();
         taskbarProgress();
         push();
+        updateToast();
       }
     });
     item.once('done', (_e2, how) => {
@@ -8550,11 +8828,12 @@ app.whenReady().then(async () => {
       taskbarProgress();
       saveDls();
       push();
+      updateToast();
     });
     // A tab that was only opened to fetch the file has nothing to show, so it closes.
     for (const [id, t] of tabs) if (wc && t.view.webContents === wc && !wc.getURL()) closeTab(id);
     push();
-    cmd('downloads:show');
+    updateToast();
   });
   };
   const ses = session.defaultSession;
@@ -8632,12 +8911,13 @@ app.whenReady().then(async () => {
     const savedTabs = wantRestore && Array.isArray(saved.tabs) ? saved.tabs : [];
     const safeBoot = savedTabs.length > 50;
     const bootTabs = safeBoot ? [] : savedTabs;
-    const first = createWindow({ restore: wantRestore && !safeBoot, first: true, tabs: bootTabs, active: wantRestore && !safeBoot ? saved.active : 0, trees: wantRestore && !safeBoot ? saved.trees : {}, ws: wantRestore ? saved.ws : undefined, bounds: saved.bounds, max: saved.max, pipBox: wantRestore ? saved.pipBox : undefined });
+    const launch = !SHOT && handed(process.argv);
+    const first = createWindow({ links: launch ? [launch] : [], restore: wantRestore && !safeBoot, first: true, tabs: bootTabs, active: wantRestore && !safeBoot ? saved.active : 0, trees: wantRestore && !safeBoot ? saved.trees : {}, ws: wantRestore ? saved.ws : undefined, bounds: saved.bounds, max: saved.max, pipBox: wantRestore ? saved.pipBox : undefined });
     if (safeBoot) setTimeout(() => cmd('say', `Safe boot: skipped restoring ${savedTabs.length} tabs from a runaway session`), 1500);
     mark('window-made');
     edgeWatch();
     // The other windows from last time, each where it was.
-    if (wantRestore) for (const m of SHOT ? [] : saved.more || []) if (m && Array.isArray(m.tabs) && m.tabs.length) createWindow({ restore: true, ...m, first: false });
+    if (wantRestore) for (const m of SHOT ? [] : saved.more || []) if (m && Array.isArray(m.tabs) && m.tabs.length) createWindow({ restore: true, ...m, first: false, quiet: !!launch });
     enter(first);
   }
   shotRun();
@@ -8824,10 +9104,14 @@ function claudeHooks() {
         const choice = await askAiWorkspace(client, text);
         if (choice === 'cancel') return null;
         if (choice === 'ai') {
-          const w = newWindow(false);
-          aiWindow = w;
+          let w = getAiWindow();
+          if (!w) {
+            w = newWindow(false);
+            w.isAiDedicated = true;
+            aiWindow = w;
+            each((x) => { enter(x); push(); });
+          }
           aiW = w;
-          each((x) => { enter(x); push(); });
         } else if (choice === 'here') {
           const fw = [...wins].find((x) => !x.win.isDestroyed() && x.win.isFocused()) || here;
           if (fw) {
@@ -8850,12 +9134,14 @@ function claudeHooks() {
         let last = order.reduce((at, x, i) => (mine(x) ? i : at), -1);
         if (last < 0 && g && g.mode === 'here') last = order.indexOf(activeId); // This window: beside the tab he is on
         if (last < 0) last = order.reduce((at, x, i) => (tabs.get(x).claude ? i : at), -1);
-        const id = createTab(url, { activate: false, at: last >= 0 ? last + 1 : order.length });
+        // If this window has no active web page yet (e.g. brand-new AI Workspace window), activate the agent's tab immediately.
+        const shouldActivate = !!(w.isAiDedicated || (g && g.w === w)) && (!cur || !cur.url);
+        const id = createTab(url, { activate: shouldActivate, at: last >= 0 ? last + 1 : order.length });
         tabs.get(id).claude = true;
         tabs.get(id).agentId = agentId;
         if (g) tabs.get(id).task = g.key;
-        // In the AI Workspace window, auto-tile a second agent's tab beside the visible one so you can watch both work.
-        if (w === aiW && cur && !cur.app && cur.url && shownIds().length < 2) {
+        // Only auto-tile in a dedicated AI Workspace window (never forcibly split Sean's main browsing window).
+        if (w === aiW && w.isAiDedicated && cur && !cur.app && cur.url && shownIds().length < 2) {
           splitTile(id, activeId, 'right');
         }
         push();
@@ -8881,6 +9167,51 @@ function claudeHooks() {
     handsOn: () => settings.claudeHands !== false,
     // what Claude does in the tabs, for the panel's "Your browser" strip in every window
     did: reportAgentStep,
+    // Always-on-top clickable desktop toast for AI check-ins and approval prompts (never hidden behind other apps).
+    desktopAsk: ({ title, body, tabId, yes, no, signal }) => new Promise((resolve) => {
+      const id = 'claude-ask-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      let settled = false;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        notifToast.dismiss(id);
+        resolve(v);
+      };
+      const timer = setTimeout(() => done('none'), 160000);
+      if (signal) signal.addEventListener('abort', () => done('none'), { once: true });
+      const btns = [
+        { id: 'yes', label: yes || 'Keep going', kind: 'primary' },
+        { id: 'no', label: no || 'Stop', kind: 'danger' },
+      ];
+      if (tabId && tabs.has(Number(tabId))) btns.push({ id: 'focus', label: 'Show tab', kind: 'subtle', keep: true });
+      notifToast.show({
+        id,
+        kicker: 'Kani · Agent check-in',
+        title: title || 'Agent check-in',
+        body: body || '',
+        urgent: true,
+        persistent: true,
+        clickable: false,
+        look: shownTones(),
+        buttons: btns,
+        onAct: (act) => {
+          if (act === 'focus') {
+            const t = tabs.get(Number(tabId));
+            if (t && t.w && t.w.win && !t.w.win.isDestroyed()) {
+              enter(t.w);
+              if (t.w.win.isMinimized()) t.w.win.restore();
+              t.w.win.focus();
+              activate_(Number(tabId));
+            }
+            return;
+          }
+          if (act === 'yes') done('yes');
+          else if (act === 'no') done('no');
+          else done('none');
+        },
+      });
+    }),
     // one task's own state for Tasks and Hub: it waits for Sean on a page (text, '' when answered), it read what he
     // wrote to it while it worked, or its pause changed (a step is held, or it waited too long)
     waiting: (id, text) => {
@@ -8904,10 +9235,13 @@ function claudeHooks() {
 // Kani at once. Both keys are Kani's only while it runs; nothing else of his uses them.
 function claudeHalt() {
   if (aiPromptWait) {
-    if (!aiPromptWait.w.win.isDestroyed()) aiPromptWait.w.win.webContents.send('cmd', 'ai-prompt-close');
-    clearTimeout(aiPromptWait.timer);
-    aiPromptWait.resolve('cancel');
-    aiPromptWait = null;
+    if (aiPromptWait.finish) aiPromptWait.finish('cancel');
+    else {
+      if (!aiPromptWait.w.win.isDestroyed()) aiPromptWait.w.win.webContents.send('cmd', 'ai-prompt-close');
+      clearTimeout(aiPromptWait.timer);
+      aiPromptWait.resolve('cancel');
+      aiPromptWait = null;
+    }
   }
   for (const row of [...agentHistory.values()]) {
     if (row.live) reportAgentStep({ ...row, live: false, slow: false, cancelled: true, error: 'Stopped by you' });
@@ -9166,7 +9500,7 @@ if (!SHOT) {
       try { globalShortcut.register(k, claudeHalt); } catch {}
     }
   });
-  app.on('will-quit', () => (globalShortcut.unregisterAll(), claude.close(file('claude-door.json')), tip.close()));
+  app.on('will-quit', () => (globalShortcut.unregisterAll(), claude.close(file('claude-door.json')), tip.close(), dlToast.close(), notifToast.close()));
 }
 let chatWin = null;
 const chatTell = (ev) => chatWin && !chatWin.win.isDestroyed() && chatWin.win.webContents.send('chat', ev);

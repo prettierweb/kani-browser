@@ -16,10 +16,13 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 // lets go by itself the moment the page is marked data-kin, where the tint's own sheet says the same colour.
 // Put in with insertCSS and not as a style element: there is no document to put one into this early, and a site's
 // own rules for what may be styled (its CSP) or its rebuilt head can not take this away.
+// Single-roundtrip preload bootstrap: gets early tint, ad-hide CSS, farble key, and Atrium flag in 1 sync IPC
+// instead of 4 sequential blocking hops on every page load.
+const __kaniBoot = window.top === window ? ipcRenderer.sendSync('page:boot', location.href) || {} : {};
 try {
   // The page's own ground is painted under everything even while the page is invisible (Wikipedia's grey), so it goes too.
   const held = 'html:not([data-kin]):not(#__kani_)';
-  const early = window.top === window && ipcRenderer.sendSync('page:early', location.href);
+  const early = __kaniBoot.early;
   let preKey = '';
   let earlyCancelled = false;
   if (early) {
@@ -53,7 +56,7 @@ try {
 // Shields: the commonest ad boxes are closed up before anything is drawn (shield.js HIDE; main.js page:hide gives
 // the sheet, or nothing where Shields leaves a page alone). One fixed sheet, no script watching the page.
 try {
-  const hide = window.top === window && /^https?:$/.test(location.protocol) && ipcRenderer.sendSync('page:hide', location.href);
+  const hide = __kaniBoot.hide;
   if (hide && typeof hide === 'string') webFrame.insertCSS(hide, { cssOrigin: 'user' });
 } catch {}
 
@@ -279,7 +282,7 @@ function farble(key) {
   arm(window);
 }
 try {
-  const key = window.top === window && ipcRenderer.sendSync('page:farble');
+  const key = __kaniBoot.farble;
   if (key && contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: farble, args: [key] });
 } catch {}
 
@@ -330,7 +333,7 @@ window.addEventListener('leavepictureinpicture', (e) => {
 }, true);
 let picking = false;
 window.addEventListener('focus', (e) => { if (picking) e.stopImmediatePropagation(); }, true);
-if (window.top === window && ipcRenderer.sendSync('page:hasAtrium')) {
+if (window.top === window && __kaniBoot.atrium) {
   document.addEventListener('click', (e) => {
     const el = e.composedPath()[0];
     if (!(el instanceof HTMLInputElement) || el.type !== 'file' || el.disabled || el.webkitdirectory) return;
