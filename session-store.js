@@ -27,8 +27,10 @@ function open(dir, initial, now = Date.now) {
     if (!windows.length || JSON.stringify(windows) === JSON.stringify(copies[0]?.windows)) return;
     const at = Math.max(now(), (copies[0]?.at || 0) + 1);
     const next = [{ at, windows }, ...copies].slice(0, 8);
-    atomic(history, JSON.stringify(next));
-    copies = next;
+    try {
+      atomic(history, JSON.stringify(next));
+      copies = next;
+    } catch {}
   };
   let last = '';
   let revision = 0;

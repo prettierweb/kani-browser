@@ -21,7 +21,7 @@ function tint(pal) {
   // same rules (K.shade: one sheet shared by every root, so a look switch still changes everything in one frame).
   // Closed roots are left alone: their makers shut them, and Kani's own marks on a page live in closed ones.
   const upOf = (el) => el.parentElement || (el.parentNode && el.parentNode.host) || null;
-  const OBS = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'dark', 'theater', 'fullscreen', 'active', 'selected', 'aria-selected', 'data-selected', 'data-highlighted', 'open', 'aria-hidden', 'data-state'] };
+  const OBS = { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'dark', 'theater', 'fullscreen', 'active', 'selected', 'aria-selected', 'data-selected', 'data-highlighted', 'open', 'opened', 'aria-hidden', 'data-state'] };
   const shade = () => {
     if (!K.shade || K.css == null || K.shadeCss === K.css) return;
     K.shade.replaceSync(K.css);
@@ -276,8 +276,9 @@ function tint(pal) {
     let up = null;
     for (let i = 0; upEl && i < 8 && !(up = K.rec.get(upEl)); i++) upEl = upOf(upEl);
     up = up || {};
+    const bg = root ? null : parse(cs.backgroundColor);
     const o = {
-      bg: root ? null : parse(cs.backgroundColor),
+      bg,
       bd: parse(cs.borderTopColor),
       bw: parseFloat(cs.borderTopWidth) || 0,
       link: el.tagName === 'A',
@@ -305,7 +306,8 @@ function tint(pal) {
       // A banner drawn as a picture behind words (Fidelity's signed-in page, white fading to green, 11-26): the picture
       // keeps its colours, so the words on it keep the site's too; tinted to the look's light ink they vanished into
       // the white. A picture behind the whole page (taller than the window) is a backdrop, not a banner.
-      pic: up.pic || brand || (!root && el !== document.body && /url\(/.test(bgi) && el.offsetHeight < innerHeight * 0.9 && el.offsetWidth * el.offsetHeight > 60000),
+      // Do not propagate pic into a child that paints its own opaque solid ground (e.g. a video preview card's caption box).
+      pic: (up.pic && !(bg && bg[3] >= 0.8)) || brand || (!root && el !== document.body && /url\(/.test(bgi) && el.offsetHeight < innerHeight * 0.9 && el.offsetWidth * el.offsetHeight > 60000),
     };
     // A ground drawn only as a gradient (white running to light grey, no colour under it): the gradient goes, and
     // the part is sorted by the colour it came to, so a card, a bar or a drawer still gets its kind's ground.
@@ -359,8 +361,18 @@ function tint(pal) {
     // Never stamp a permanent ground onto interactive controls or small rows while hovered (or animating out of hover):
     // otherwise hover highlights on X sidebar, search suggestions, and list rows stay stuck forever.
     // Page-level containers (body, #root, form wrappers) are excluded since :hover matches the entire ancestor chain.
-    const hoverable = el !== document.body && (el.matches(HOVER) || (el.offsetWidth > 0 && el.offsetWidth < innerWidth * 0.5 && el.offsetHeight > 0 && el.offsetHeight < 120));
-    if (!now || now[3] <= 0.05 || (hoverable && el.matches(':hover')) || (el.getAnimations && el.getAnimations().length)) return false;
+    if (!now || now[3] <= 0.05) return false;
+    const hoverable = el !== document.body && !o.over && !o.front && (el.matches(HOVER) || (el.offsetWidth > 0 && el.offsetWidth < innerWidth * 0.5 && el.offsetHeight > 0 && el.offsetHeight < 120));
+    if (hoverable && el.matches(':hover')) return false;
+    // Only block on animations that are actually animating background-color (e.g. hover fade-out), not opacity/transform entrances.
+    if (el.getAnimations && el.getAnimations().some((a) => {
+      try {
+        const kf = a.effect && a.effect.getKeyframes && a.effect.getKeyframes();
+        return Array.isArray(kf) && kf.some((f) => f && ('backgroundColor' in f || 'background' in f));
+      } catch {
+        return false;
+      }
+    })) return false;
     o.bg = now;
     o.line = el.offsetHeight > 0 && el.offsetHeight <= 6 && el.offsetWidth > 24;
     return true;
@@ -746,6 +758,7 @@ function tint(pal) {
           // Late CSS-in-JS <style> or <link rel=stylesheet> injection (React/Emotion/Ashby) can paint containers white after first sweep.
           if ((n.tagName === 'STYLE' && n.id !== '__kani_tint') || (n.tagName === 'LINK' && /stylesheet/i.test(n.rel || ''))) {
             if (document.body) K.queue.add(document.body);
+            if (n.tagName === 'LINK') n.addEventListener('load', () => { if (!K.off && document.body) { K.queue.add(document.body); later(); } }, { once: true });
           } else K.queue.add(n);
         }
       }

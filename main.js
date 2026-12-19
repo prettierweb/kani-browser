@@ -1741,12 +1741,14 @@ function peekHide() {
   if (!p) return;
   peek = null;
   clearInterval(p.poll);
-  try {
-    for (const v of [p.view, p.frame]) {
-      if (!p.w.win.isDestroyed()) p.w.win.contentView.removeChildView(v);
-      v.webContents.close();
-    }
-  } catch {}
+  for (const v of [p.view, p.frame]) {
+    try {
+      if (v && p.w && p.w.win && !p.w.win.isDestroyed()) p.w.win.contentView.removeChildView(v);
+    } catch {}
+    try {
+      if (v && v.webContents && !v.webContents.isDestroyed()) v.webContents.close();
+    } catch {}
+  }
 }
 ipcMain.on('page:peek', (e, r) => {
   const id = [...tabs.keys()].find((k) => tabs.get(k).view.webContents === e.sender);
@@ -2968,12 +2970,14 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
     }, 120);
   });
   const paint = () => {
-    if (t.painted) return;
+    if (t.painted || !wins.has(t.w) || !live(t) || t.w.win.isDestroyed()) return;
+    const prev = here;
     enter(t.w);
     t.painted = true;
     layoutViews();
-    if (id === activeId && !cover) wc.focus();
+    if (id === activeId && !cover && !wc.isDestroyed()) wc.focus();
     push();
+    if (prev && prev !== t.w && wins.has(prev)) enter(prev);
   };
   // Shown as soon as the new page has arrived, the way Chrome does, not once the site has finished building
   // itself: waiting for dom-ready kept heavy sites (X, YouTube) blank for seconds.
@@ -3686,7 +3690,8 @@ async function translateTab(id) {
   tr.busy = false;
   push();
   tr.timer = setInterval(async () => {
-    if (t.tr !== tr || tr.busy || !live(t)) return;
+    if (!live(t) || t.tr !== tr) return clearInterval(tr.timer);
+    if (tr.busy) return;
     tr.busy = true;
     try {
       await Tr.more(wc, tr.to);
@@ -3698,6 +3703,11 @@ async function translateTab(id) {
 function closeTab(id) {
   const t = tabs.get(id);
   if (!t) return;
+  if (t.tr) trStop(t);
+  clearTimeout(t.thumbnailTimer);
+  clearTimeout(t.indexTimer);
+  clearTimeout(t.watchTimer);
+  if (peek && peek.src === id) peekHide();
   const i = order.indexOf(id);
   noteClosed(t, i);
   order.splice(i, 1);
@@ -3711,6 +3721,10 @@ function closeTab(id) {
   tidyGroups();
   if (activeId !== id) return push();
   activeId = null;
+  if (htmlFullscreen) {
+    htmlFullscreen = false;
+    if (win && !win.isDestroyed()) win.webContents.executeJavaScript("document.body.classList.remove('fs')").catch(() => {});
+  }
   // Closing a new tab you never used goes back to the tab you were on; otherwise to the neighbour in this
   // workspace. Its last tab closed: home (the Essentials stay where they are, other workspaces keep their tabs).
   const vis = visIds();
@@ -6047,10 +6061,12 @@ function setupIpc() {
   on('ui:rects', (m) => {
     rects = m.rects || {};
     fullRect = m.full || null;
+    if (peek && peek.w === here) peekHide();
     layoutViews();
   });
   on('ui:cover', (flag) => {
     cover = !!flag;
+    if (cover && peek && peek.w === here) peekHide();
     layoutViews();
     if (cover) win.webContents.focus();
     else if (activeWc()) activeWc().focus();
@@ -6304,8 +6320,11 @@ function setupIpc() {
     }
   });
   // A hover hint for something in the UI: where the thing is comes in the UI's own points; tip.js maps it.
+  let tipSeq = 0;
   on('tip:show', async (o) => {
-    if (!o || typeof o.text !== 'string' || (!win.isFocused() && !SHOT)) return;
+    const seq = ++tipSeq;
+    const targetWin = win;
+    if (!o || typeof o.text !== 'string' || !targetWin || targetWin.isDestroyed() || (!targetWin.isFocused() && !SHOT)) return;
     let img = null;
     if (o.tabId) {
       const t = tabs.get(+o.tabId);
@@ -6322,6 +6341,7 @@ function setupIpc() {
         }
       }
     }
+    if (seq !== tipSeq || targetWin.isDestroyed() || (!targetWin.isFocused() && !SHOT)) return;
     // a tab's hint says what its page holds in memory: "YouTube · 148 MB"
     if (o.tabId && o.mem) {
       const t = tabs.get(+o.tabId);
@@ -6331,9 +6351,12 @@ function setupIpc() {
       else if (mb) lines[0] += ' · ' + mb + ' MB';
       o.text = lines.join('\n');
     }
-    tip.show(win, o.text, { x: +o.x || 0, y: +o.y || 0, w: +o.w || 0, h: +o.h || 0 }, uiLook, img, settings.tipWhere);
+    tip.show(targetWin, o.text, { x: +o.x || 0, y: +o.y || 0, w: +o.w || 0, h: +o.h || 0 }, uiLook, img, settings.tipWhere);
   });
-  on('tip:hide', () => tip.hide());
+  on('tip:hide', () => {
+    tipSeq++;
+    tip.hide();
+  });
   on('site:lookmenu', (at) => lookMenu(at));
   on('site:tint-toggle', () => {
     const t = tabs.get(activeId);

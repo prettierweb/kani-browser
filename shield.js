@@ -261,11 +261,13 @@ async function build(file) {
   const cosmetic = engine.onInjectCosmeticFilters;
   engine.onInjectCosmeticFilters = (e, url, msg) => {
     if (process.argv.includes('--nocosmetic')) return;
-    if (!/^https?:/.test(url) || skip(e.sender) || paused(e.sender) || light(e.sender)) return; // light: this site keeps its own boxes, only requests are stopped
+    const wc = e.sender;
+    if (!wc || wc.isDestroyed()) return;
+    if (!/^https?:/.test(url) || skip(wc) || paused(wc) || light(wc)) return; // light: this site keeps its own boxes, only requests are stopped
+    const safeCss = (...a) => (!wc.isDestroyed() ? wc.insertCSS(...a).catch(() => {}) : Promise.resolve());
     // Hiding ad boxes with CSS is safe everywhere. Scripts that change how a page's own code runs are not:
     // sites' bot checks notice them (X refused every sign-in). So scripts only go into the few sites whose
     // ads cannot be stopped any other way.
-    const wc = e.sender;
     if (SCRIPTED.test(site(url))) {
       // The library runs every script in the tab's top page, at its top level. Two things went wrong on YouTube:
       // several scripts declare the same class (JSONPath), so all but the first died with "already declared" and
@@ -273,9 +275,9 @@ async function build(file) {
       // site's page. So each script gets a scope of its own, in the frame that asked.
       const frame = e.senderFrame && !e.senderFrame.isDestroyed() ? e.senderFrame : null;
       const run = (code) => (frame && !frame.isDestroyed() ? frame.executeJavaScript('{' + code + '\n}', true) : Promise.resolve()).catch(() => {});
-      return cosmetic({ frameId: e.frameId, processId: e.processId, senderFrame: frame, sender: { insertCSS: (...a) => wc.insertCSS(...a), executeJavaScript: run } }, url, msg);
+      return cosmetic({ frameId: e.frameId, processId: e.processId, senderFrame: frame, sender: { insertCSS: safeCss, executeJavaScript: run } }, url, msg);
     }
-    return cosmetic({ frameId: e.frameId, processId: e.processId, sender: { insertCSS: (...a) => wc.insertCSS(...a), executeJavaScript: () => Promise.resolve() } }, url, msg);
+    return cosmetic({ frameId: e.frameId, processId: e.processId, sender: { insertCSS: safeCss, executeJavaScript: () => Promise.resolve() } }, url, msg);
   };
   let changedTimer = null;
   const bump = () => {

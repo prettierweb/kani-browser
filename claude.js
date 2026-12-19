@@ -220,12 +220,17 @@ function lean(ask, r) {
     if (!tooMuch) {
       for (const x of [...added, ...changed]) v.sig.set(x.n, { s: sigOf(x), was: wasOf(x) });
       for (const x of removed) v.sig.delete(x.n);
-      for (const l of fresh) v.said.add(l);
       const t = fresh.join('\n');
+      const shownText = t.slice(0, textCap);
+      if (v.said.size > 4000) v.said.clear();
+      for (const l of linesOf(shownText)) v.said.add(l);
       const from = v.url !== r.url ? v.url : '';
       v.url = r.url;
+      views.delete(key);
+      views.set(key, v);
+      if (views.size > 120) views.delete(views.keys().next().value);
       r.changes = { added, changed, removed, same: v.sig.size - added.length - changed.length, from };
-      r.text = t.slice(0, textCap);
+      r.text = shownText;
       r.cut = t.length > textCap;
       delete r.controls;
       return r;
@@ -1222,11 +1227,17 @@ function open(file, h) {
     const done = (code, obj) => (res.writeHead(code, { 'content-type': 'application/json' }), res.end(JSON.stringify(obj)));
     // a web page in some browser could try to reach this: no Origin header is allowed, and the key must match
     if (req.method !== 'POST' || req.headers.origin || req.headers['x-kani-key'] !== key) return done(403, { error: 'no' });
-    let body = '';
-    req.on('data', (c) => body.length < 10000 && (body += c));
+    const chunks = [];
+    let totalBytes = 0;
+    const MAX_BODY = 256 * 1024;
+    req.on('data', (c) => {
+      totalBytes += c.length;
+      if (totalBytes <= MAX_BODY) chunks.push(c);
+    });
     req.on('end', async () => {
+      if (totalBytes > MAX_BODY) return done(413, { error: 'Request too large.' });
       try {
-        done(200, await answer(JSON.parse(body)));
+        done(200, await answer(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
       } catch (e) {
         done(200, { error: String((e && e.message) || e) });
       }

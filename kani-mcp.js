@@ -316,6 +316,7 @@ function askOnce(body) {
     return Promise.resolve({ error: 'Kani is not open.', _closed: true });
   }
   return new Promise((done) => {
+    let timedOut = false;
     const req = http.request(
       // long enough for Sean to answer an Allow / Stop bar (it gives up itself after 3 minutes)
       { host: '127.0.0.1', port: door.port, method: 'POST', headers: { 'x-kani-key': door.key, 'content-type': 'application/json' }, timeout: 200000 },
@@ -331,8 +332,11 @@ function askOnce(body) {
         });
       },
     );
-    req.on('error', () => done({ error: 'Kani is not open.', _closed: true }));
-    req.on('timeout', () => req.destroy());
+    req.on('error', () => done(timedOut ? { error: 'Kani request timed out.' } : { error: 'Kani is not open.', _closed: true }));
+    req.on('timeout', () => {
+      timedOut = true;
+      req.destroy();
+    });
     req.end(JSON.stringify(body));
   });
 }
@@ -449,13 +453,23 @@ let buf = '';
 // When Kani itself wants these tools (the OpenAI-compatible engine in ai.js), it requires this file instead of
 // starting the stdio server: it takes TOOLS and call, and names itself with setClient (which the door lists).
 if (require.main === module) {
+  process.stdin.setEncoding('utf8');
   process.stdin.on('data', (c) => {
     buf += c;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) handle(JSON.parse(line)).catch(() => {});
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      handle(msg).catch((err) => {
+        if (msg && msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String((err && err.message) || err) } });
+      });
     }
   });
 }

@@ -257,7 +257,7 @@ function applyLook() {
   const tones = lookTones();
   const lookPayload = { a: root.getPropertyValue('--a'), b: root.getPropertyValue('--b'), c: root.getPropertyValue('--c'), tones, rev: S.lookRev };
   const lookSig = JSON.stringify(lookPayload);
-  if (lookSig !== lastLookSent && (document.hasFocus() || !lastLookSent)) {
+  if (lookSig !== lastLookSent) {
     lastLookSent = lookSig;
     api.send('ui:look', lookPayload);
   }
@@ -1855,6 +1855,7 @@ function swMark() {
   const c = $('.cards', swEl).children[sw.at];
   if (c) c.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
+let swRelease = false;
 async function swStep(dir) {
   Sound.play('step');
   if (sw) {
@@ -1865,38 +1866,56 @@ async function swStep(dir) {
   const ids = (S.mru || []).filter((id) => S.tabs.some((t) => t.id === id));
   for (const t of S.tabs) if (!ids.includes(t.id)) ids.push(t.id);
   if (ids.length < 2) return;
+  swRelease = false;
   swOpening = (async () => {
-    if (ui) await closeUi(true);
-    await coverOn('switch');
-    const pics = (await api.invoke('thumbs')) || {};
-    sw = { ids: ids.slice(0, 12), at: dir > 0 ? 1 : Math.min(ids.length, 12) - 1 };
-    $('.cards', swEl).replaceChildren(
-      ...sw.ids.map((id, i) => {
-        const t = S.tabs.find((x) => x.id === id);
-        const host = hostOf(t.url);
-        const card = h(
-          'div',
-          { class: 'card' },
-          h('div', { class: 'pic' }, pics[id] ? h('img', { src: pics[id], alt: '' }) : h('b', null, (host || t.title).charAt(0))),
-          h('div', { class: 'name' }, fav(t.favicon, host || t.title), h('span', null, t.title)),
-        );
-        card.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          sw.at = i;
-          swEnd();
-        });
-        return card;
-      }),
-    );
-    swEl.hidden = false;
-    swMark();
-    M.animate(swEl, { opacity: [0, 1], scale: [0.98, 1] }, { type: 'tween', duration: 0.12 });
+    try {
+      if (ui) await closeUi(true);
+      await coverOn('switch');
+      const pics = (await api.invoke('thumbs')) || {};
+      const liveIds = ids.slice(0, 12).filter((id) => S.tabs.some((x) => x.id === id));
+      if (liveIds.length < 2) return coverOff('switch');
+      sw = { ids: liveIds, at: dir > 0 ? 1 : liveIds.length - 1 };
+      $('.cards', swEl).replaceChildren(
+        ...sw.ids.map((id, i) => {
+          const t = S.tabs.find((x) => x.id === id);
+          if (!t) return null;
+          const host = hostOf(t.url);
+          const card = h(
+            'div',
+            { class: 'card' },
+            h('div', { class: 'pic' }, pics[id] ? h('img', { src: pics[id], alt: '' }) : h('b', null, (host || t.title).charAt(0))),
+            h('div', { class: 'name' }, fav(t.favicon, host || t.title), h('span', null, t.title)),
+          );
+          card.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            sw.at = i;
+            swEnd();
+          });
+          return card;
+        }).filter(Boolean),
+      );
+      swEl.hidden = false;
+      swMark();
+      M.animate(swEl, { opacity: [0, 1], scale: [0.98, 1] }, { type: 'tween', duration: 0.12 });
+    } catch {
+      sw = null;
+      swEl.hidden = true;
+      coverOff('switch');
+    }
   })();
   await swOpening;
   swOpening = null;
+  if (swRelease && sw) {
+    swRelease = false;
+    swEnd();
+  }
 }
 async function swEnd(cancel) {
-  if (swOpening) await swOpening;
+  if (swOpening) {
+    swRelease = true;
+    await swOpening;
+  }
+  swRelease = false;
   if (!sw) return;
   const id = sw.ids[sw.at];
   sw = null;
@@ -1915,7 +1934,12 @@ window.addEventListener('keydown', (e) => {
     swStep(e.key === 'ArrowRight' ? 1 : -1);
   } else if (e.key === 'Enter') swEnd();
 }, true);
-window.addEventListener('keyup', (e) => e.key === 'Control' && sw && swEnd());
+window.addEventListener('keyup', (e) => {
+  if (e.key !== 'Control') return;
+  if (sw) swEnd();
+  else if (swOpening) swRelease = true;
+});
+window.addEventListener('blur', () => (sw || swOpening) && swEnd(true));
 
 /* ---------- middle click: open in a tab behind this one ---------- */
 
@@ -2827,6 +2851,10 @@ const placeOf = (kind) => {
 let paneRoot = null; // where a panel's builder draws: the floating sheet, or the dock
 
 async function buildPanel(kind, root, arg) {
+  if (root._cleanup) {
+    try { root._cleanup(); } catch {}
+    root._cleanup = null;
+  }
   paneRoot = root;
   root.className = (isDockEl(root) ? 'dock ' : root.classList.contains('app') ? 'app ' : '') + kind;
   if (kind === 'marks') await buildMarks(arg);
@@ -2864,10 +2892,15 @@ function placeButtons(kind, root) {
 
 async function movePanel(kind, where) {
   if (where === 'full') where = 'tab';
+  // Clicking the already-active placement button should be a no-op (prevents wiping Mail drafts and re-fetching IMAP).
+  if ((where === 'left' || where === 'right') && dockSide(kind) === where) return;
+  if (where === 'float' && ui === kind) return;
+  if (where === 'tab' && active()?.url === appUrlOf(kind) && !isDocked(kind) && ui !== kind) return;
   api.send('settings:set', { places: { ...(S.settings.places || {}), [kind]: where } });
   S.settings.places = { ...(S.settings.places || {}), [kind]: where };
   if (isDocked(kind)) closeDock(dockSide(kind));
-  if (ui === kind) await closeUi(true);
+  if (ui === kind) await closeUi(where !== 'tab');
+  else if (where === 'tab' && ui) await closeUi();
   // Moving out of its tab closes the tab; moving into one opens it (or brings the one there is forward).
   const tab = appTab(kind);
   if (tab && where !== 'tab') {
@@ -2902,6 +2935,10 @@ function closeDock(side, quiet) {
   if (!side || !docks[side]) return;
   docks[side] = null;
   if (!quiet) Sound.play('panelClose');
+  if (dockEls[side]._cleanup) {
+    try { dockEls[side]._cleanup(); } catch {}
+    dockEls[side]._cleanup = null;
+  }
   dockEls[side].hidden = true;
   dockGrips[side].hidden = true;
   dockEls[side].replaceChildren();
@@ -2921,10 +2958,15 @@ for (const grip of Object.values(dockGrips)) {
     };
     const up = () => {
       grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      grip.removeEventListener('pointercancel', up);
+      grip.removeEventListener('lostpointercapture', up);
       if (grip.dataset.w) api.send('settings:set', { dockW: +grip.dataset.w });
     };
     grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
+    grip.addEventListener('lostpointercapture', up);
   });
 }
 
@@ -3379,6 +3421,15 @@ async function buildShield() {
 
 function buildMail(root) {
   const mail = (op) => api.invoke('mail', op);
+  const ac = new AbortController();
+  let snoozeT = 0;
+  let pollT = 0;
+  let loading = false;
+  root._cleanup = () => {
+    ac.abort();
+    clearInterval(snoozeT);
+    clearInterval(pollT);
+  };
   let accts = [];
   let msgs = [];
   let cur = 'all';
@@ -3685,7 +3736,7 @@ function buildMail(root) {
     ? [['Back in the inbox now', () => snooze(m, Date.now())], ...snoozeTimes().map(([n, t]) => [n + ', ' + untilText(t), () => snooze(m, t)])]
     : snoozeTimes().map(([n, t]) => [n + ', ' + untilText(t), () => snooze(m, t)]));
   // a message that wakes while Mail is open moves to the top then; old entries are let go
-  setInterval(() => {
+  snoozeT = setInterval(() => {
     const now = Date.now();
     let changed = false;
     for (const k in snz) {
@@ -3694,7 +3745,7 @@ function buildMail(root) {
     }
     if (!changed) return;
     snzKeep();
-    if (root.isConnected) (drawFlip(), drawList());
+    if (box.isConnected) (drawFlip(), drawList());
   }, 60000);
   let catItems = [];
   // Labels sit behind one row that opens (closed until asked for, and kept), so folders and accounts stay in sight.
@@ -3916,51 +3967,67 @@ function buildMail(root) {
     if (!found && /^\d+ messages?$/.test(status.textContent)) status.textContent = tally();
   };
 
-  const load = async () => {
-    accts = (await mail({ do: 'accounts' })) || [];
-    if (alias && !aliasList().some(([a, e]) => a.id === alias.acct && e === alias.email)) alias = null;
-    loadPeople();
-    drawFlip();
-    if (!accts.length) {
-      msgs = [];
-      drawList();
-      status.textContent = 'No accounts yet.';
-      return addForm();
-    }
-    status.textContent = 'Checking…';
-    const at = place;
-    const ask = place && !place.snoozed ? { use: place.use, acct: place.acct, path: place.path } : {};
-    // what was here last time shows at once; the fresh answer replaces it
-    if (!msgs.length) {
-      const was = await mail({ do: 'inbox', cached: true, ...ask });
-      if (was && at === place && !msgs.length) {
-        msgs = was.messages;
-        if (was.folders) boxes = { ...boxes, ...was.folders };
+  const msgSig = (arr) => arr.map((m) => `${m.acct}:${m.box}:${m.uid}:${m.seen ? 1 : 0}:${m.star ? 1 : 0}:${(m.labels || []).join(',')}`).join('|');
+  const load = async (opts = {}) => {
+    const quiet = !!opts.quiet;
+    if (loading) return;
+    loading = true;
+    try {
+      accts = (await mail({ do: 'accounts' })) || [];
+      if (alias && !aliasList().some(([a, e]) => a.id === alias.acct && e === alias.email)) alias = null;
+      loadPeople();
+      if (!quiet) drawFlip();
+      if (!accts.length) {
+        if (quiet) return;
+        msgs = [];
+        drawList();
+        status.textContent = 'No accounts yet.';
+        return addForm();
+      }
+      if (!quiet) status.textContent = 'Checking…';
+      const at = place;
+      const ask = place && !place.snoozed ? { use: place.use, acct: place.acct, path: place.path } : {};
+      // what was here last time shows at once; the fresh answer replaces it
+      if (!quiet && !msgs.length) {
+        const was = await mail({ do: 'inbox', cached: true, ...ask });
+        if (was && at === place && !msgs.length) {
+          msgs = was.messages;
+          if (was.folders) boxes = { ...boxes, ...was.folders };
+          drawFlip();
+          drawList();
+          warmTop();
+          settle();
+        }
+      }
+      const prevSig = msgSig(msgs);
+      const prevScroll = list.scrollTop;
+      const r = (await mail({ do: 'inbox', ...ask })) || { messages: [], errors: ['Could not check mail.'] };
+      if (at !== place || !box.isConnected) return;
+      // the message being read stays the same row after a refresh: the very same one, so what is on screen still acts on it
+      const i = open ? r.messages.findIndex((m) => m.acct === open.acct && m.uid === open.uid && m.box === open.box) : -1;
+      if (i >= 0) r.messages[i] = Object.assign(open, r.messages[i], { seen: open.seen });
+      msgs = r.messages;
+      if (!place || place.snoozed) inboxMsgs = msgs;
+      if (r.folders) boxes = { ...boxes, ...r.folders };
+      loadPeople();
+      if (r.errors.length) {
+        if (!quiet) {
+          status.replaceChildren(
+            h('span', null, r.errors.join(' ')),
+            h('button', { class: 'tb', style: 'margin-left:8px', title: 'Retry connecting to mail', onclick: () => load() }, 'Retry'),
+          );
+        }
+      } else status.textContent = tally();
+      if (!quiet || msgSig(msgs) !== prevSig) {
         drawFlip();
         drawList();
+        if (quiet) list.scrollTop = prevScroll;
         warmTop();
         settle();
       }
+    } finally {
+      loading = false;
     }
-    const r = (await mail({ do: 'inbox', ...ask })) || { messages: [], errors: ['Could not check mail.'] };
-    if (at !== place) return;
-    // the message being read stays the same row after a refresh: the very same one, so what is on screen still acts on it
-    const i = open ? r.messages.findIndex((m) => m.acct === open.acct && m.uid === open.uid && m.box === open.box) : -1;
-    if (i >= 0) r.messages[i] = Object.assign(open, r.messages[i], { seen: open.seen });
-    msgs = r.messages;
-    if (!place || place.snoozed) inboxMsgs = msgs;
-    if (r.folders) boxes = { ...boxes, ...r.folders };
-    loadPeople();
-    if (r.errors.length) {
-      status.replaceChildren(
-        h('span', null, r.errors.join(' ')),
-        h('button', { class: 'tb', style: 'margin-left:8px', title: 'Retry connecting to mail', onclick: () => load() }, 'Retry'),
-      );
-    } else status.textContent = tally();
-    drawFlip();
-    drawList();
-    warmTop();
-    settle();
   };
 
   // One line over the foot of the list saying what was just done, with Undo, for a few seconds.
@@ -4251,7 +4318,7 @@ function buildMail(root) {
   // Keys, as in Gmail: J and K step through the list, E archives, Delete deletes, R A F reply, reply all and
   // forward, C writes, / searches. Only while Mail is on screen and you are not typing.
   document.addEventListener('keydown', (e) => {
-    if (!root.isConnected || root.offsetParent === null || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (!box.isConnected || box.offsetParent === null || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.target.closest && e.target.closest('input, textarea, [contenteditable]')) return;
     const L = shownList();
     const at = L.indexOf(open);
@@ -4269,7 +4336,7 @@ function buildMail(root) {
     else if (open && openDo[k]) openDo[k]();
     else return;
     e.preventDefault();
-  });
+  }, { signal: ac.signal });
 
   // Writing: one sheet, and you pick which account it leaves from. The message is rich text (bold, lists,
   // links, quotes), with Cc, Bcc and attachments. Ctrl+Enter sends.
@@ -4564,6 +4631,13 @@ function buildMail(root) {
     h('header', { class: 'mhead' }, h('h1', null, 'Mail'), status, h('button', { class: 'opt quiet mrefresh', title: 'Fetch new mail', onclick: () => load() }, ico('reload'), h('span', null, 'Refresh')), h('button', { class: 'opt sel mcompose', title: 'New message (C)', onclick: () => write() }, ico('pencil'), 'Compose')),
     box,
   );
+  // Quiet background refresh every 70s (reuses mail.js's 90s warm IMAP connection via NOOP).
+  // Pauses while hidden, composing, searching, or not signed in.
+  pollT = setInterval(() => {
+    if (!box.isConnected || box.offsetParent === null || document.hidden) return;
+    if (!accts.length || loading || found || pane.querySelector('.mwrite')) return;
+    load({ quiet: true });
+  }, 70000);
   load();
 }
 
@@ -9195,13 +9269,26 @@ function toggleToolVisible(id) {
   applyHiddenTools();
   api.send('settings:set', patch);
 }
-function openToolbarPicker(anchorEl) {
+async function openToolbarPicker(anchorEl) {
   const prev = $('.tb-pick');
-  if (prev) return prev.remove();
+  if (prev) return prev._close ? prev._close() : prev.remove();
+  await coverOn('toolbar');
+  if ($('.tb-pick')) return coverOff('toolbar');
   const pop = h('div', { class: 'pop tb-pick' });
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    pop.remove();
+    document.removeEventListener('pointerdown', away, true);
+    document.removeEventListener('keydown', esc, true);
+    window.removeEventListener('blur', close);
+    coverOff('toolbar');
+  };
+  pop._close = close;
   const draw = () => {
     pop.replaceChildren(
-      h('div', { class: 'tb-pick-h' }, h('b', null, 'Toolbar icons'), h('button', { class: 'tb', onclick: () => pop.remove() }, 'Done')),
+      h('div', { class: 'tb-pick-h' }, h('b', null, 'Toolbar icons'), h('button', { class: 'tb', onclick: close }, 'Done')),
       h('div', { class: 'tb-pick-list' }, ...TOOL_ITEMS.map(([id, label]) => {
         const on = isToolShown(id);
         return h('label', { class: 'tb-pick-row' + (on ? ' on' : '') },
@@ -9224,22 +9311,16 @@ function openToolbarPicker(anchorEl) {
   pop.style.top = Math.round(r.bottom + 6) + 'px';
   pop.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
   const away = (e) => {
-    if (!pop.isConnected) return document.removeEventListener('pointerdown', away, true);
-    if (!pop.contains(e.target)) {
-      pop.remove();
-      document.removeEventListener('pointerdown', away, true);
-    }
+    if (!pop.contains(e.target)) close();
   };
   const esc = (e) => {
-    if (!pop.isConnected) return document.removeEventListener('keydown', esc, true);
-    if (e.key === 'Escape') {
-      pop.remove();
-      document.removeEventListener('keydown', esc, true);
-    }
+    if (e.key === 'Escape') close();
   };
   setTimeout(() => {
+    if (closed) return;
     document.addEventListener('pointerdown', away, true);
     document.addEventListener('keydown', esc, true);
+    window.addEventListener('blur', close);
   }, 0);
 }
 function toolbarToggleItems() {

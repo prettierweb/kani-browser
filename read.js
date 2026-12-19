@@ -11,6 +11,7 @@ function open(dir) {
   try {
     const { DatabaseSync } = require('node:sqlite');
     db = new DatabaseSync(path.join(dir, 'read.db'));
+    db.exec('pragma journal_mode = WAL; pragma synchronous = NORMAL;');
     db.exec("create virtual table if not exists pages using fts5(url unindexed, t unindexed, title, body, tokenize='porter unicode61 remove_diacritics 2')");
     put = db.prepare('insert into pages (url, t, title, body) values (?, ?, ?, ?)');
     drop = db.prepare('delete from pages where url = ?');
@@ -28,9 +29,13 @@ function save(url, title, body) {
   body = String(body || '').replace(/\s+/g, ' ').trim();
   if (body.length < 80) return;
   try {
+    db.exec('begin');
     drop.run(url);
     put.run(url, Date.now(), String(title || '').slice(0, 300), body.slice(0, 40000));
-  } catch {}
+    db.exec('commit');
+  } catch {
+    try { db.exec('rollback'); } catch {}
+  }
 }
 
 // Every word must be there (the last one may be half typed). Returns the best matches first.
