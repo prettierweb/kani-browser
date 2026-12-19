@@ -152,6 +152,17 @@ Order inside a section = build order. How to check a feature: VERIFY.md.
 
 ## Claude in Kani
 
+- Agents read less (12-18, ideas from Ardia's CLI, which is GPL-3.0: ideas only, never its code). Built, seen in
+  hidden runs only, not yet in the live window (needs a rebuild and restart): after click, type, select, key, hover,
+  wait, fill_form and upload the door answers with only what changed (claude.js `lean`). `--do=hands --page=<address>`
+  prints both sizes (Hacker News 7,634 chars whole, 236 as changes).
+- [ ] Same for scroll (55% of each screen repeats the last one) and a cap that keeps controls first.
+- [ ] When a dialog is on top, answer with the dialog only.
+- [ ] Batch: any steps in one call (fill_form does fields only).
+- [ ] Notes per site the agent keeps, shown at the top of the next visit.
+- [ ] Refuse a click when the number's name changed since the agent saw it; never retry a click whose result is unknown.
+- [ ] A `kani` command over the same door, with a skill it installs for Claude Code, Codex and Gemini.
+- [ ] Run Ardia's open bench (eight local web apps, counts tokens) against Kani, one task first.
 - [ ] Neon's kani tool calls stop on an approval in T3 (pending request "Ran command"), even in auto mode and with
       the hook allowing them, so a Neon task stalls until approved in T3. Then page chats on any model.
 - [ ] Step 4c: upload a file Sean picked (resume), forms inside another site's frame (Greenhouse embeds), a custom

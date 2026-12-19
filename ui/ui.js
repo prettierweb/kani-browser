@@ -344,9 +344,14 @@ function coverOn(why) {
   document.body.classList.add('covered');
   if (!coverP) {
     coverP = (async () => {
-      if (S.shown.length) {
-        const shots = await api.invoke('freeze');
-        await Promise.all(Object.entries(shots).map(([id, src]) => setShot(+id, src)));
+      try {
+        if (S.shown.length) {
+          const shots = await api.invoke('freeze');
+          if (shots) await Promise.all(Object.entries(shots).map(([id, src]) => setShot(+id, src)));
+        }
+      } catch {
+        // Never leave the cover promise stuck if freeze fails.
+        coverP = null;
       }
       if (covers.size) api.send('ui:cover', true);
     })();
@@ -360,40 +365,44 @@ function coverOn(why) {
 async function growLink(a, back) {
   const el = paneEls.get(a.id);
   if (!el || mode === 'over') return back && api.send('nav:shrunk', a.id);
-  await coverOn('grow');
-  const shot = $('.shot', el);
-  const page = $('img.page', el);
-  const W = shot.clientWidth;
-  const H = shot.clientHeight;
-  const r = { x: a.r.x, y: a.r.y, w: Math.max(8, a.r.w), h: Math.max(8, a.r.h) };
-  const now = page.src;
-  if (back) {
-    page.src = a.pic;
-    await page.decode().catch(() => {});
-    el.classList.add('has');
+  let dim, lit, card;
+  try {
+    await coverOn('grow');
+    const shot = $('.shot', el);
+    const page = $('img.page', el);
+    const W = shot.clientWidth;
+    const H = shot.clientHeight;
+    const r = { x: a.r.x, y: a.r.y, w: Math.max(8, a.r.w), h: Math.max(8, a.r.h) };
+    const now = page.src;
+    if (back) {
+      page.src = a.pic;
+      await page.decode().catch(() => {});
+      el.classList.add('has');
+    }
+    dim = h('div', { class: 'grow-dim' });
+    lit = h('div', { class: 'grow-lit' });
+    Object.assign(lit.style, { left: r.x - 3 + 'px', top: r.y - 2 + 'px', width: r.w + 6 + 'px', height: r.h + 4 + 'px' });
+    const pic = back ? now : a.pic;
+    card = h('div', { class: 'grow-card' }, pic ? h('img', { src: pic, alt: '' }) : null);
+    shot.append(dim, lit, card);
+    const img = $('img', card);
+    if (img) img.style.width = W + 'px';
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    const set = (v) => {
+      const w = r.w + (W - r.w) * v;
+      Object.assign(card.style, { left: r.x * (1 - v) + 'px', top: r.y * (1 - v) + 'px', width: w + 'px', height: r.h + (H - r.h) * v + 'px', borderRadius: 3 + 7 * clamp(v) + 'px' });
+      if (img) img.style.transform = 'scale(' + w / W + ')';
+      dim.style.opacity = 0.35 * clamp(v);
+    };
+    set(back ? 1 : 0);
+    if (back) api.send('nav:shrunk', a.id);
+    await M.animate(back ? 1 : 0, back ? 0 : 1, { ...(back ? SOFT : SP), visualDuration: 0.34, onUpdate: set });
+    if (back) M.animate(lit, { opacity: 0 }, { type: 'tween', duration: 0.5, delay: 0.25 });
+    await api.invoke('grow:ready', a.id);
+  } finally {
+    coverOff('grow');
+    setTimeout(() => [dim, card, lit].forEach((x) => x && x.remove()), back ? 800 : 200);
   }
-  const dim = h('div', { class: 'grow-dim' });
-  const lit = h('div', { class: 'grow-lit' });
-  Object.assign(lit.style, { left: r.x - 3 + 'px', top: r.y - 2 + 'px', width: r.w + 6 + 'px', height: r.h + 4 + 'px' });
-  const pic = back ? now : a.pic;
-  const card = h('div', { class: 'grow-card' }, pic ? h('img', { src: pic, alt: '' }) : null);
-  shot.append(dim, lit, card);
-  const img = $('img', card);
-  if (img) img.style.width = W + 'px';
-  const clamp = (v) => Math.min(1, Math.max(0, v));
-  const set = (v) => {
-    const w = r.w + (W - r.w) * v;
-    Object.assign(card.style, { left: r.x * (1 - v) + 'px', top: r.y * (1 - v) + 'px', width: w + 'px', height: r.h + (H - r.h) * v + 'px', borderRadius: 3 + 7 * clamp(v) + 'px' });
-    if (img) img.style.transform = 'scale(' + w / W + ')';
-    dim.style.opacity = 0.35 * clamp(v);
-  };
-  set(back ? 1 : 0);
-  if (back) api.send('nav:shrunk', a.id);
-  await M.animate(back ? 1 : 0, back ? 0 : 1, { ...(back ? SOFT : SP), visualDuration: 0.34, onUpdate: set });
-  if (back) M.animate(lit, { opacity: 0 }, { type: 'tween', duration: 0.5, delay: 0.25 });
-  await api.invoke('grow:ready', a.id);
-  coverOff('grow');
-  setTimeout(() => [dim, card, lit].forEach((x) => x.remove()), back ? 800 : 200);
 }
 
 // A look as a strip (Sean 11-26, "stripes is so clean"): its ground under the name, flowing through its other
@@ -1825,9 +1834,11 @@ function tabDragEnd(e, cancel) {
   dropEl.hidden = true;
   const hit = cancel ? null : d.hit;
   if (!hit) return coverOff('drag');
-  retile('split', { id: d.id, target: hit.id, side: hit.side }).then(() => coverOff('drag'));
+  retile('split', { id: d.id, target: hit.id, side: hit.side }).finally(() => coverOff('drag'));
 }
 window.addEventListener('keydown', (e) => e.key === 'Escape' && tabDrag && tabDragEnd(null, true), true);
+window.addEventListener('blur', () => tabDrag && tabDragEnd(null, true));
+window.addEventListener('unhandledrejection', (e) => console.error('ui rejection:', (e && e.reason && (e.reason.stack || e.reason.message)) || e?.reason || 'unknown'));
 
 /* ---------- Ctrl+Tab: the switcher ---------- */
 
@@ -1932,11 +1943,14 @@ document.addEventListener('auxclick', (e) => {
 /* ---------- tiling ---------- */
 
 async function retile(kind, id) {
-  await coverOn('tile');
-  thumbs = await api.invoke('thumbs');
-  api.send('tab:' + kind, id);
-  await wait(540);
-  coverOff('tile');
+  try {
+    await coverOn('tile');
+    thumbs = await api.invoke('thumbs');
+    api.send('tab:' + kind, id);
+    await wait(540);
+  } finally {
+    coverOff('tile');
+  }
 }
 
 /* ---------- step back ---------- */

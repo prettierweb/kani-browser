@@ -162,13 +162,86 @@ async function after(id, extra, mode, hands) {
   const max = hands ? 3000 : ACT_TEXT;
   const out = { ...extra, id: t.id, title: t.wc.getTitle() || t.title, url: t.wc.getURL() || t.url, text: s.slice(0, max), cut: s.length > max, part: r && r.part, mine: t.claude };
   if (hands) {
-    if (c && c.items) out.controls = { ...c, items: c.items.filter((x) => !x.where), all: c.items.length };
+    if (c && c.items) {
+      out.controls = { ...c, items: c.items.filter((x) => !x.where), all: c.items.length };
+      out._all = c.items; // for lean(): never leaves the door
+      out._text = s;
+    }
     if (st && st.signIn) {
       out.signIn = true;
       inPage(t.wc, 'bar', 'is waiting: **sign in here yourself**, then tell Claude to carry on.', [['ok', 'OK']], hooks.look());
     }
   }
   return out;
+}
+
+// Only what changed (12-18, the idea is Ardia's change reports): after a click, a typed field, a choice, a key, a
+// hover, a wait, a filled form, an upload or a scroll, an agent used to get the whole screen again, words and every
+// numbered thing, most of it what it had just read. The door now remembers, for each agent and tab, which numbers and
+// which lines of words it has been shown, and answers those actions with what is new, what changed (and what it was)
+// and what is gone. Numbers it is not told about keep their meaning. The whole screen is still the answer when the
+// door can not be sure: a first look, another document, a page with more than 300 things, a page that redrew most of
+// itself, or full: true on the ask. open, switch, back and controls always answer whole, and add to what the agent
+// has been shown.
+const LEAN = ['click', 'type', 'select', 'press_key', 'hover', 'wait_for', 'fill_form', 'upload', 'scroll'];
+const LEAN_TEXT = 1500;
+const SCROLL_TEXT = 3000;
+const views = new Map(); // "who:tab" -> { doc, url, sig: Map(n -> { s, name, was }), said: Set(lines) }
+const sigOf = (x) => [x.kind, x.name, x.value, x.checked, x.open, x.required, (x.options || []).join('|')].join('\u0001');
+const wasOf = (x) => ({ name: x.name, value: x.value, checked: x.checked, open: x.open });
+const linesOf = (s) => String(s || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+function lean(ask, r) {
+  if (!r || typeof r !== 'object') return r;
+  const all = r._all || (ask.do === 'controls' && r.controls && r.controls.items);
+  const text = r._text;
+  delete r._all;
+  delete r._text;
+  if (r.error || !all || !r.controls) return r;
+  const who = Number(ask.pid) > 0 ? String(Number(ask.pid)) : String(ask.client || 'agent').slice(0, 40);
+  const key = who + ':' + r.id;
+  const doc = r.controls.doc || '';
+  let v = views.get(key);
+  const sure = v && doc && v.doc === doc && !r.controls.more;
+  const here = new Map(all.map((x) => [x.n, x]));
+  const now = linesOf(text);
+  if (sure && LEAN.includes(ask.do) && ask.full !== true) {
+    const isScroll = ask.do === 'scroll';
+    const textCap = isScroll ? SCROLL_TEXT : LEAN_TEXT;
+    const added = r.controls.items.filter((x) => !v.sig.has(x.n));
+    const changed = all.filter((x) => v.sig.has(x.n) && v.sig.get(x.n).s !== sigOf(x)).map((x) => ({ ...x, was: v.sig.get(x.n).was }));
+    const removed = [...v.sig].filter(([n]) => !here.has(n)).map(([n, o]) => ({ n, name: o.was.name }));
+    const fresh = now.filter((l) => !v.said.has(l));
+    const moved = added.length + changed.length + removed.length;
+    // a page that redrew most of itself reads better whole than as a list of changes; scrolling naturally reveals
+    // a new slice of controls so only fall back when a huge wall of new controls or text lands at once
+    const tooMuch = isScroll
+      ? added.length > 80 || changed.length + removed.length > 20 || fresh.join('\n').length > textCap * 2
+      : (moved > 12 && moved > v.sig.size * 0.4) || fresh.join('\n').length > textCap * 2;
+    if (!tooMuch) {
+      for (const x of [...added, ...changed]) v.sig.set(x.n, { s: sigOf(x), was: wasOf(x) });
+      for (const x of removed) v.sig.delete(x.n);
+      for (const l of fresh) v.said.add(l);
+      const t = fresh.join('\n');
+      const from = v.url !== r.url ? v.url : '';
+      v.url = r.url;
+      r.changes = { added, changed, removed, same: v.sig.size - added.length - changed.length, from };
+      r.text = t.slice(0, textCap);
+      r.cut = t.length > textCap;
+      delete r.controls;
+      return r;
+    }
+  }
+  // whole answer: what it lists is now what this agent has been shown (kept across answers on the same document)
+  if (!sure) v = { doc, url: r.url, sig: new Map(), said: new Set() };
+  for (const [n] of v.sig) if (!here.has(n)) v.sig.delete(n);
+  for (const x of r.controls.items) v.sig.set(x.n, { s: sigOf(x), was: wasOf(x) });
+  if (v.said.size > 4000) v.said.clear();
+  for (const l of linesOf(String(r.text || ''))) v.said.add(l);
+  v.url = r.url;
+  views.delete(key);
+  views.set(key, v);
+  if (views.size > 120) views.delete(views.keys().next().value);
+  return r;
 }
 
 // A tab Claude may not see: on a site Sean keeps off limits (money, passwords, his records), or private or Mail.
@@ -394,7 +467,7 @@ async function answer(ask) {
   if (Number.isInteger(pid) && pid > 0 && (callers.has(pid) || callers.size < 50)) callers.set(pid, String(ask.client || '').slice(0, 40));
   if (ask.do === 'hello') return { ok: true };
   lastAsk = Date.now();
-  if (!VERB[ask.do]) return answer_(ask);
+  if (!VERB[ask.do]) return lean(ask, await answer_(ask));
   const key = groupOf(ask);
   const a = agentOf(key);
   if (a && a.stopped) return { error: STOPPED };
@@ -460,7 +533,7 @@ async function answer(ask) {
   if (!r.closed) rest(r.id || (t0 && ask.do !== 'open' && t0.id));
   const how = r.error ? '' : ask.do === 'scroll' ? (r.scrolled >= 100 ? 'to the bottom' : r.scrolled <= 0 ? 'to the top' : r.scrolled + '% down') : r.did || '';
   hooks.did({ ...activity, live: false, id: r.id || target, title: r.title || title, url: r.url || '', how, error: r.error || '', dir: r.dir || '' });
-  return told(a, r);
+  return told(a, lean(ask, r));
 }
 let asks = 0;
 

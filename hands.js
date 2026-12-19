@@ -164,7 +164,10 @@ function controls() {
     .map((f) => f.src)
     .filter((s) => /^https?:/.test(s))
     .slice(0, 4);
-  return { items, frames, more: all.length > 300 };
+  // one name per document (Kani's world keeps it until the page is replaced), so the door can tell "the same page,
+  // changed" from "another page" and answer an action with only what changed
+  const doc = (window.__kaniDoc = window.__kaniDoc || Math.random().toString(36).slice(2));
+  return { items, frames, more: all.length > 300, doc };
 }
 
 // Finds number n again, scrolls it on screen, and says where its middle is, what it is, whether something covers it,

@@ -101,13 +101,20 @@ for (const s of [process.stdout, process.stderr]) if (s && typeof s.on === 'func
 let crashLogging = false;
 if (SHOT) process.on('uncaughtException', (err) => console.error('uncaught:', err && err.stack));
 // Outside test runs an error in one tab or handler is written to the trouble log instead of Electron's fatal box.
-else process.on('uncaughtException', (err) => {
-  try { troubleNote('main error ' + String((err && err.stack) || err).slice(0, 600).replace(/\s+/g, ' ')); } catch {}
-  if (crashLogging) return;
-  crashLogging = true;
-  try { console.error(err); } catch {}
-  crashLogging = false;
-});
+else {
+  process.on('uncaughtException', (err) => {
+    const msg = 'main error ' + String((err && err.stack) || err).slice(0, 600).replace(/\s+/g, ' ');
+    try { troubleNote(msg); freezeLog(msg); } catch {}
+    if (crashLogging) return;
+    crashLogging = true;
+    try { console.error(err); } catch {}
+    crashLogging = false;
+  });
+  process.on('unhandledRejection', (reason) => {
+    const msg = 'main rejection ' + String((reason && reason.stack) || reason).slice(0, 600).replace(/\s+/g, ' ');
+    try { troubleNote(msg); freezeLog(msg); } catch {}
+  });
+}
 
 const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], pinnedTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'native', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', marksBarSource: 'custom', marksBarItems: [], shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
@@ -263,6 +270,30 @@ function saveSoon(name, make) {
   timers[name] = setTimeout(() => fs.writeFile(file(name), JSON.stringify(make()), () => {}), 400);
 }
 const trouble = [];
+// Flight recorder: last 24 main-process actions so any stall, crash, or UI error logs the exact lead-up.
+const trail = [];
+const noteStep = (what) => {
+  const now = Date.now();
+  trail.push({ t: now, what });
+  if (trail.length > 24) trail.shift();
+};
+const trailText = () => {
+  const now = Date.now();
+  return trail.slice(-12).map((x) => `${x.what}@-${now - x.t}ms`).join(' -> ');
+};
+const freezeLog = (line) => {
+  if (SHOT) return;
+  try {
+    const f = file('freeze.log');
+    const ctx = trail.length ? ` | trail: ${trailText()}` : '';
+    const row = new Date().toISOString() + ' ' + line + ctx + '\n';
+    try {
+      const st = fs.statSync(f);
+      if (st.size > 200 * 1024) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').slice(-100 * 1024));
+    } catch {}
+    fs.appendFileSync(f, row);
+  } catch {}
+};
 function troubleNote(line) {
   trouble.push(new Date().toISOString().slice(11, 19) + ' ' + line);
   if (trouble.length > 300) trouble.shift();
@@ -277,10 +308,18 @@ let lastAsked = '';
     const late = Date.now() - beat - 500;
     beat = Date.now();
     if (late < 700) return;
-    troubleNote(`main stalled ${late} ms (last asked: ${lastAsked || '?'})`);
+    const msg = `main stalled ${late} ms (last asked: ${lastAsked || '?'})`;
+    troubleNote(msg);
+    freezeLog(msg);
     if (SHOT) console.log('MAINSTALL', late, lastAsked);
   }, 500).unref();
 }
+app.on('child-process-gone', (_e, d) => {
+  const msg = `child gone: type=${(d && d.type) || '?'} reason=${(d && d.reason) || '?'} code=${(d && d.exitCode) ?? '?'} name=${(d && (d.serviceName || d.name)) || ''}`;
+  troubleNote(msg);
+  freezeLog(msg);
+  if (SHOT) console.log('CHILDGONE', msg);
+});
 function saveSoonText(name, make) {
   clearTimeout(timers[name]);
   timers[name] = setTimeout(() => fs.writeFile(file(name), make(), () => {}), 400);
@@ -1672,7 +1711,16 @@ ipcMain.on('page:zoom', (e, dir) => {
 ipcMain.on('page:link', (e, r) => {
   const t = [...tabs.values()].find((x) => x.view.webContents === e.sender);
   if (!t || !r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) return;
-  const pic = e.sender.capturePage().then((img) => (img.isEmpty() ? '' : 'data:image/jpeg;base64,' + img.toJPEG(85).toString('base64'))).catch(() => '');
+  const pic = Promise.race([
+    e.sender.capturePage(),
+    new Promise((res) => setTimeout(() => res(null), 200)),
+  ])
+    .then((img) => {
+      if (!img || img.isEmpty()) return '';
+      const w = Math.min(960, img.getSize().width);
+      return 'data:image/jpeg;base64,' + img.resize({ width: w, quality: 'good' }).toJPEG(78).toString('base64');
+    })
+    .catch(() => '');
   t.linkHit = { r: { x: r.x, y: r.y, w: r.w, h: r.h }, at: Date.now(), pic };
 });
 // Link previews (Sean 11-29): a link rested on for half a second (tab-preload.js) shows its page, loaded and
@@ -2742,15 +2790,26 @@ async function capture(id, thumbnailOnly = false) {
   try {
     const img = await Promise.race([t.view.webContents.capturePage(), new Promise((r) => setTimeout(() => r(null), 500))]);
     if (!img || img.isEmpty() || tabs.get(id) !== t || t.url !== url) return null;
+    const isClearTint = !thumbnailOnly && seeThrough() && lookOf(t.url) === 'tint';
     const targetW = thumbnailOnly ? Math.min(640, img.getSize().width) : Math.min(1280, img.getSize().width);
-    const small = img.resize({ width: targetW, quality: thumbnailOnly ? 'good' : 'best' }).toJPEG(thumbnailOnly ? 74 : 82);
-    t.snap = 'data:image/jpeg;base64,' + small.toString('base64');
-    if (!t.w.private) saveShot(t.url, small);
-    if (thumbnailOnly) return t.snap;
-    // A see-through page (Clear, Planet) keeps its clear ground in the picture that stands in for it while Kani draws
-    // over the pages; a JPEG has no clear, so the page turned into a solid block whenever a panel or menu moved.
-    if (seeThrough() && lookOf(t.url) === 'tint') return 'data:image/png;base64,' + img.toPNG().toString('base64');
-    return 'data:image/jpeg;base64,' + img.toJPEG(90).toString('base64');
+    const resized = img.getSize().width > targetW ? img.resize({ width: targetW, quality: 'good' }) : img;
+    if (isClearTint) {
+      // A see-through page (Clear, Planet) keeps its clear ground in the picture that stands in for it while Kani draws
+      // over the pages; resize before PNG encoding so 2560px+ screens stay fast.
+      setImmediate(() => {
+        if (!t.w.private && tabs.get(id) === t && t.url === url) {
+          const small = resized.toJPEG(74);
+          t.snap = 'data:image/jpeg;base64,' + small.toString('base64');
+          saveShot(t.url, small);
+        }
+      });
+      return 'data:image/png;base64,' + resized.toPNG().toString('base64');
+    }
+    const small = resized.toJPEG(thumbnailOnly ? 74 : 82);
+    const dataUrl = 'data:image/jpeg;base64,' + small.toString('base64');
+    t.snap = dataUrl;
+    if (!t.w.private) setImmediate(() => saveShot(url, small));
+    return dataUrl;
   } catch {
     return null;
   }
@@ -5423,11 +5482,24 @@ function createWindow(init = {}) {
   W.webContents.on('console-message', (e, level, message, line, src) => {
     const d = e && e.message !== undefined ? e : { level, message, lineNumber: line, sourceId: src };
     if ((d.level !== 'error' && d.level !== 3) || /ResizeObserver loop/.test(String(d.message))) return;
-    troubleNote(`ui error ${String(d.message).slice(0, 400).replace(/\s+/g, ' ')} at ${String(d.sourceId || '').split('/').pop()}:${+d.lineNumber || 0}`);
+    const msg = `ui error ${String(d.message).slice(0, 400).replace(/\s+/g, ' ')} at ${String(d.sourceId || '').split('/').pop()}:${+d.lineNumber || 0}`;
+    troubleNote(msg);
+    freezeLog(msg);
   });
-  W.webContents.on('render-process-gone', (_e, d) => troubleNote('ui page gone: ' + ((d && d.reason) || '?')));
-  W.on('unresponsive', () => troubleNote('ui stopped answering'));
-  W.on('responsive', () => troubleNote('ui answering again'));
+  W.webContents.on('render-process-gone', (_e, d) => {
+    const msg = 'ui page gone: ' + ((d && d.reason) || '?');
+    troubleNote(msg);
+    freezeLog(msg);
+  });
+  W.on('unresponsive', () => {
+    const msg = `ui stopped answering (last asked: ${lastAsked || '?'})`;
+    troubleNote(msg);
+    freezeLog(msg);
+  });
+  W.on('responsive', () => {
+    troubleNote('ui answering again');
+    freezeLog('ui answering again');
+  });
   for (const ev of ['moved', 'resized', 'maximize', 'unmaximize']) W.on(ev, saveState);
   W.on('focus', () => {
     w.lastFocus = ++focusSerial;
@@ -5899,14 +5971,25 @@ function setupIpc() {
       const w = ctxOf(e.sender);
       if (!w) return;
       enter(w);
+      lastAsked = ch;
+      noteStep(ch);
+      const t0 = Date.now();
       fn(...a);
+      const dt = Date.now() - t0;
+      if (dt >= 150) freezeLog(`slow ipc ${ch} ${dt} ms`);
     });
   const handle = (ch, fn) =>
     ipcMain.handle(ch, (e, ...a) => {
       const w = ctxOf(e.sender);
       if (!w) return null;
       enter(w);
-      return fn(...a);
+      lastAsked = ch;
+      noteStep(ch);
+      const t0 = Date.now();
+      const res = fn(...a);
+      const dt = Date.now() - t0;
+      if (dt >= 150) freezeLog(`slow ipc ${ch} ${dt} ms`);
+      return res;
     });
 
   on('ui:ready', () => {
@@ -7835,11 +7918,42 @@ function shotRun() {
       const pic = async (name) => tabs.has(order[order.length - 1]) && fs.writeFileSync(SHOT.replace(/\.png$/, `-${name}.png`), (await tabs.get(order[order.length - 1]).view.webContents.capturePage()).toPNG());
       setTimeout(async () => {
         try {
+          // the test window is the agents' window, so open does not stop to ask where (a question, and a desktop
+          // toast, that nobody answers in a hidden run: open hung here until 12-18)
+          aiWindow = here;
           const r = await C({ do: 'open', url: pathToFileURL(path.join(__dirname, 'tools', 'hands-test.html')).href, newTab: true });
           const id = r.id;
           console.log('HANDS open:', r.error || r.title, 'mine:', r.mine, 'controls:', JSON.stringify(r.controls && r.controls.items));
           const num = (re) => (r.controls.items.find((x) => re.test(x.name)) || {}).n;
-          const say = (what, x) => console.log('HANDS', what + ':', x.error || x.did || 'ok');
+          // each answer as an agent reads it: how long, and whether it is the whole screen or only what changed
+          const told = async (x) => ((await require('./kani-mcp').call_('click', x)).content[0] || {}).text || '';
+          const say = async (what, x) => {
+            const s = x.error ? '' : await told(x);
+            console.log('HANDS', what + ':', x.error || x.did || 'ok', s ? `| ${s.length} chars, ${x.changes ? 'changes only' : 'whole screen'}` : '');
+            if (x.changes) console.log('HANDS told:\n' + s.split('\n').slice(2).join('\n'));
+          };
+          say('opened', r);
+          // --page=<address>: a real page instead, one key pressed twice (or scrolled with --scroll=1), answered whole and then as changes only
+          if (arg('page')) {
+            const p = await C({ do: 'open', url: arg('page'), newTab: true });
+            if (arg('scroll')) {
+              const s1 = await told(await C({ do: 'scroll', tab: p.id, direction: 'down', full: true }));
+              const x2 = await C({ do: 'scroll', tab: p.id, direction: 'down' });
+              const s2 = await told(x2);
+              const x3 = await C({ do: 'scroll', tab: p.id, direction: 'up' });
+              const s3 = await told(x3);
+              console.log('HANDS scroll:', p.title, '| whole', s1.length, 'chars | down diff', s2.length, 'chars', x2.changes ? '(diff)' : '(whole)', '| up diff', s3.length, 'chars', x3.changes ? '(diff)' : '(whole)');
+              console.log('HANDS down:\n' + s2.slice(0, 600));
+              console.log('HANDS up:\n' + s3.slice(0, 400));
+              return;
+            }
+            const whole = await told(await C({ do: 'press_key', tab: p.id, key: 'Tab', full: true }));
+            const x = await C({ do: 'press_key', tab: p.id, key: 'Tab' });
+            const lean = await told(x);
+            console.log('HANDS page:', p.title, '| whole', whole.length, 'chars | changes only', lean.length, 'chars', x.changes ? '' : '(fell back to whole)');
+            console.log('HANDS told:\n' + lean);
+            return;
+          }
           say('type name', await C({ do: 'type', tab: id, n: num(/full name/i), text: 'Sean K' }));
           say('choose', await C({ do: 'type', tab: id, n: num(/country/i), text: 'canada' }));
           say('tick', await C({ do: 'click', tab: id, n: num(/remote/i) }));
