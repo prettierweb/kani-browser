@@ -6,7 +6,7 @@
 // changes, so click and type can find number 7 again. Gives each one's kind, words, and value (never a password).
 function controls() {
   const ACT =
-    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick]';
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
   const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const shown = (e) => {
     const r = e.getBoundingClientRect();
@@ -86,11 +86,30 @@ function controls() {
     return 'button';
   };
   const candidates = every(ACT);
+  const actSet = new Set(candidates);
+  // Catch custom React/Vue tabs, cards, and dropdown triggers styled with cursor:pointer (no href/role/onclick)
+  const addPointerControls = (root) => {
+    for (const el of root.querySelectorAll('div,span,li,label,p,a')) {
+      if (actSet.has(el) || !shown(el)) continue;
+      if (getComputedStyle(el).cursor !== 'pointer') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.width > 700 || r.height < 16 || r.height > 110) continue;
+      const t = tidy(el.innerText || el.getAttribute('aria-label') || '');
+      if (!t || t.length > 90) continue;
+      if (el.querySelector(ACT)) continue;
+      candidates.push(el);
+      actSet.add(el);
+    }
+  };
+  addPointerControls(document);
   const embedded = every('iframe').filter(shown);
   // contentDocument is available only where the page itself can access the frame.
   for (const frame of embedded.slice(0, 16)) {
     const doc = frame.contentDocument;
-    if (doc) for (const el of doc.querySelectorAll(ACT)) candidates.push(el);
+    if (doc) {
+      for (const el of doc.querySelectorAll(ACT)) candidates.push(el);
+      addPointerControls(doc);
+    }
   }
   const all = candidates.filter((e) => !e.disabled && e.getAttribute('aria-disabled') !== 'true' && target(e));
   // a span inside a button is the same press as the button: keep the outer one (fields always stay)
