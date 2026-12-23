@@ -185,7 +185,11 @@ let lastLookSent = '';
 let lastLookSnap = '';
 let snapRaf1 = 0;
 let snapRaf2 = 0;
-function effectiveSiteLook(s = S.settings) {
+// url: the default for that page, where pages on this PC and sign-in pages are as made (main.js defaultLook, lookOf)
+const SIGN_IN = /^https:\/\/([\w-]+\.)*(accounts\.google\.com|appleid\.apple\.com|idmsa\.apple\.com|login\.live\.com|login\.microsoftonline\.com|account\.proton\.me|auth0\.com|okta\.com)(\/|$)/i;
+function effectiveSiteLook(s = S.settings, url = '') {
+  if (SIGN_IN.test(url)) return 'off';
+  if (/^https?:\/\/(localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url)) return 'off';
   return s.siteLook || (s.material === 'planet' || s.material === 'clear' ? 'tint' : 'off');
 }
 function applyLook() {
@@ -7506,7 +7510,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     h('div', { class: 'lk-ctl' },
       h('div', { class: 'line' }, h('label', null, 'Surface'), mats),
       strength.seeLine,
-      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip any site in 1 click.' }, h('label', null, 'Websites'), strength.siteLookSeg),
+      h('div', { class: 'line', title: 'Original shows sites in their own colours. Tint gives every site your Kani look. Click the Site Tint icon in the toolbar to flip one site: Kani remembers it for that site, and this switch leaves it alone. Pages on this PC (localhost) start as made.' }, h('label', null, 'Websites'), strength.siteLookSeg),
       h('div', { class: 'rollrow' },
         h('button', { class: 'opt roll', title: 'Generate a fresh, high-contrast theme automatically', onclick: () => rollLook() }, 'Roll theme'),
         h('button', { class: 'opt quiet', title: 'Flip ground and ink with automatic contrast', onclick: () => {
@@ -7609,7 +7613,7 @@ function lookHalves(hue, strength, set, presets, seg, pass, clearBtn, keys, tone
     ['tabs', 'Tabs', [
       row('Tab bar', 'Along the top or bottom, or as a list down the left or right edge.', seg('tabPos', [['top', 'Top'], ['bottom', 'Bottom'], ['left', 'Left'], ['right', 'Right']])),
       row('Compact', 'The tab bar steps out of sight so the page fills the window, and comes back while the pointer is at its edge. Ctrl+Shift+S.', seg('compactMode', [[false, 'Always in sight'], [true, 'Compact']])),
-      row('Tabs sleep after', 'A tab left this long lets its page go to free memory, and loads again when you open it. Tabs playing sound never sleep.', seg('sleepMin', [[0, 'Never'], [10, '10 min'], [30, '30 min'], [120, '2 hours']])),
+      row('Tabs sleep after', 'A tab left this long lets its page go to free memory, and loads again when you open it. When the PC is low on memory, and for tabs an agent opened, 10 minutes at most. Tabs playing sound never sleep.', seg('sleepMin', [[0, 'Never'], [10, '10 min'], [30, '30 min'], [120, '2 hours']])),
       // main.js: 'click' leaves them asleep until looked at; 'startup' loads them one after another behind the tab you see (loadRestored)
       row('Restored tabs', 'Tabs from last time load when you first open them, or all load fresh in the background as Kani starts (slower start, more memory).', seg('restoreLoad', [['click', 'Load on click'], ['startup', 'Load at start-up']])),
     ]],
@@ -8212,7 +8216,7 @@ if (bMore) {
     const a = active();
     const web = !!(a && a.url && !a.app);
     const looks = (S && S.settings && S.settings.looks) || {};
-    const siteEff = web ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings) : 'off';
+    const siteEff = web ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings, a.url) : 'off';
     const notifDot = $('#b-notifs .nt-dot');
     const notifCount = notifDot ? notifDot.textContent : '';
     menu([
@@ -8486,7 +8490,7 @@ api.on('state', (s) => {
   const a = active();
   const n = a ? a.blocked || 0 : 0;
   const looks = S.settings.looks || {};
-  const siteEff = a && a.url ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings) : 'off';
+  const siteEff = a && a.url ? looks[hostOf(a.url)] || effectiveSiteLook(S.settings, a.url) : 'off';
   $('#b-site').classList.toggle('live', siteEff === 'tint' || siteEff === 'reader');
   const sb = $('#b-shield');
   sb.classList.toggle('n', n > 0);

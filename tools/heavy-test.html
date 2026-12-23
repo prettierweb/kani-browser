@@ -1,0 +1,5 @@
+<title>heavy</title><body>heavy page words<canvas id=c width=1400 height=800></canvas><script>
+const g=c.getContext('webgl2');window.keep=[];
+for(let i=0;i<8;i++){const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,2048,2048,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array(2048*2048*4).fill(i+1));keep.push(t)}
+window.js=Array.from({length:15},(_,i)=>new Float64Array(5e5).fill(i));
+(function f(){g.clearColor(Math.random(),0,0,1);g.clear(g.COLOR_BUFFER_BIT);requestAnimationFrame(f)})()</script>

@@ -391,6 +391,17 @@ if (read('ui/ui.js').includes('Element.prototype.replaceChildren')) {
 if (/app\.configureHostResolver\(\{ enableBuiltInResolver: false \}\)/.test(read('main.js'))) ok('main.js: names are resolved by Windows (no 1 s wait on a dead DNS server)');
 else bad('dns', 'app.configureHostResolver({ enableBuiltInResolver: false }) is gone');
 
+// 12-23: Google sign-in rejects Electron masquerading as plain Chrome (rrk=46) and keeps rejecting via __Host-GAPS/OTZ.
+{
+  const main = read('main.js');
+  const tp = read('tab-preload.js');
+  const hasAuthUa = /const GOOGLE_AUTH_UA = HONEST_UA\.replace\(/.test(main) && /host === GOOGLE_AUTH \? GOOGLE_AUTH_UA/.test(main);
+  const hasPurge = /function clearGoogleRejectionCookies\(/.test(main) && /__Host-GAPS/.test(main) && /isGoogleRejected\(u\)[\s\S]{0,60}clearGoogleRejectionCookies/.test(main);
+  const hasPlain = /const plain = [^\n]*accounts\\\.google\\\.com/.test(tp) && /!plain && window\.top === window/.test(tp);
+  if (hasAuthUa && hasPurge && hasPlain) ok('main.js + tab-preload.js: Google sign-in uses native Electron UA, clean preload, and purges rrk=46 cookies');
+  else bad('google sign-in', 'missing GOOGLE_AUTH_UA, clearGoogleRejectionCookies, or plain tab-preload guard');
+}
+
 console.log(`\nInvariant suite: ${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);
 

@@ -572,6 +572,7 @@ async function answer_(ask, opened) {
   if (!t) return gone(ask.tab);
   const wc = t.wc;
   hooks.seen(t.id);
+  if (hooks.wake) await hooks.wake(t.id);
   if (ask.do === 'look') {
     // On screen: as Sean sees it. One of Claude's own tabs in the background: drawn by DevTools, which paints a page
     // that is not shown (Sean 11-26). His own background tabs stay unseen unless he shows them.

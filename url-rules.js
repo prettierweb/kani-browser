@@ -25,6 +25,14 @@ const mayNavigate = (u) => isWeb(u) || /^(about:blank|chrome-extension:\/\/)/.te
 // Signing in. Pages on these hosts, or with a sign-in path, are never blocked: blockers break logins.
 const AUTH_HOSTS = /(^|\.)(accounts\.google\.com|appleid\.apple\.com|idmsa\.apple\.com|login\.live\.com|login\.microsoftonline\.com|account\.proton\.me|auth0\.com|okta\.com)$/i;
 const AUTH_PATH = /\/(login|log-in|signin|sign-in|sign_in|logon|auth|oauth2?|authorize|sso|session|onboarding|flow\/login|account\/begin|challenge|verify)(\/|\?|$|\.)/i;
+// The sign-in hosts themselves (not a path that only looks like one): Kani never recolours these pages (main.js lookOf).
+const signInHost = (u) => {
+  try {
+    return AUTH_HOSTS.test(new URL(u).hostname);
+  } catch {
+    return false;
+  }
+};
 const signIn = (u) => {
   try {
     const x = new URL(u);
@@ -65,4 +73,4 @@ const payment = (u) => {
   }
 };
 
-module.exports = { isWeb, isFile, isMd, NEVER, appLink, mayNavigate, signIn, antiBot, shopping, payment };
+module.exports = { isWeb, isFile, isMd, NEVER, appLink, mayNavigate, signIn, signInHost, antiBot, shopping, payment };

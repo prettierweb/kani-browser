@@ -21,6 +21,11 @@ Quick:   node tools/invariant-test.js, then one --shot --hidden=1 run and look a
   usable), a tab behind got nothing. `--hold=1` with `--screen` keeps the card up for the picture.
 - Sleep with a draft: `--do=sleepkeep --open=about:blank --wait=13000` prints SLEEPKEEP; `"ok":true` means a tab
   behind the others with typed text stayed awake and nobody was asked "Leave this page?" (`asked` must be 0).
+- Sleep frees memory: `--open=about:blank --do=sleepmem --at=2500 --wait=20500`, run alone, prints SLEEPMEM and
+  SLEEPWAKE; `"ok":true` on both means two heavy 3D pages lost their processes and gave their graphics memory back,
+  then loaded again (one looked at, one asked for by an agent). 12-21: 1483 MB awake, 544 asleep.
+- Tint per site: `--open=about:blank --do=sitelooks --material=clear --wait=13000` prints SITELOOKS; `"ok":true`
+  means localhost starts as made and a site set by hand keeps its look when Websites is switched.
 - Fast clicks on the bar: `--open=<any page> --uijsfile=tools/ui-race-probe.js --uiat=5000 --wait=18500` prints
   `uijs said: {"ok":true,...}`: after double and triple clicks and a close chased by an open, what `ui` says is
   open is what is on screen. Run it after any change to openBar, openSheet or closeUi.

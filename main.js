@@ -497,13 +497,31 @@ function trashDo({ id, act } = {}) {
 
 /* ---------- urls ---------- */
 
-const { isWeb, isFile, isMd, NEVER, appLink, mayNavigate, signIn, antiBot, shopping, payment } = require('./url-rules.js');
-const FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0';
-
-// Google's sign-in refuses embedded browsers, so there Kani says it is Firefox, to the server and to the page.
+const { isWeb, isFile, isMd, NEVER, appLink, mayNavigate, signIn, signInHost, antiBot, shopping, payment } = require('./url-rules.js');
+// Google's sign-in: send Electron's own native UA (without Kani's app token) and leave the page and all other
+// headers untouched (tab-preload.js plain, onBeforeSendHeaders below, lookOf). Pretending to be plain Chrome
+// (stripping Electron/...) routes into strict Chrome-only BotGuard checks that fail in Electron with rrk=46;
+// spoofing Firefox triggers engine/hint mismatches. Keeping Electron/... matches what YouTube's BotGuard wants too.
+const GOOGLE_AUTH = 'accounts.google.com';
 const CHROME_UA = () => app.userAgentFallback || '';
 // The UA before Electron/Kani is taken out: YouTube's playback attestation rejects a Chrome-only UA from Electron.
 const HONEST_UA = app.userAgentFallback || '';
+const GOOGLE_AUTH_UA = HONEST_UA.replace(/\s(Kani|kani-browser)\/\S+/g, '');
+const isGoogleRejected = (u) => hostOf(u) === GOOGLE_AUTH && /\/signin\/rejected\b/i.test(String(u || ''));
+// Once Google returns signin/rejected (rrk=46), it drops __Host-GAPS / OTZ state cookies on accounts.google.com that
+// keep short-circuiting later attempts straight back to the rejection screen. Clear only those pre-sign-in cookies on
+// accounts.google.com so any already-signed-in Google account (SID/LSID/__Secure-*) stays signed in.
+async function clearGoogleRejectionCookies(ses) {
+  if (!ses || !ses.cookies) return;
+  try {
+    const cookies = await ses.cookies.get({ domain: GOOGLE_AUTH });
+    await Promise.all(
+      cookies
+        .filter((c) => c.name === '__Host-GAPS' || c.name === 'OTZ')
+        .map((c) => ses.cookies.remove((c.secure ? 'https://' : 'http://') + c.domain.replace(/^\./, '') + (c.path || '/'), c.name).catch(() => {})),
+    );
+  } catch {}
+}
 // Phone view: the page is drawn at a real device's size (in CSS pixels) and the site is told it is that device.
 const PHONES = [
   { name: 'iPhone 16 Pro', w: 402, h: 874, os: 'ios' },
@@ -530,16 +548,22 @@ function fitUA(wc) {
     if (!d || !d.isMainFrame) return;
     const host = hostOf(d.url) || hostOf(wc.getURL());
     if (!host) return;
-    const ua = host === 'accounts.google.com' ? FIREFOX : phones.get(wc) || (ytHost(host) ? HONEST_UA : CHROME_UA());
+    const ua = host === GOOGLE_AUTH ? GOOGLE_AUTH_UA : phones.get(wc) || (ytHost(host) ? HONEST_UA : CHROME_UA());
     if (ua && wc.getUserAgent() !== ua) wc.setUserAgent(ua);
   });
-  // Set it before the request leaves, so a link or redirect into YouTube does not start with the stripped UA.
+  // Set it before the request leaves, so a link or redirect into YouTube or Google sign-in does not start with the stripped UA.
   for (const ev of ['will-navigate', 'will-redirect']) {
     wc.on(ev, (_e, u, _ip, isMain) => {
       if (isMain === false) return;
-      if (ytHost(hostOf(u))) wc.setUserAgent(HONEST_UA);
+      const host = hostOf(u);
+      if (host === GOOGLE_AUTH) wc.setUserAgent(GOOGLE_AUTH_UA);
+      else if (ytHost(host)) wc.setUserAgent(HONEST_UA);
     });
   }
+  // If Google serves signin/rejected (rrk=46), purge the poisoned pre-sign-in cookies so the next attempt starts clean.
+  wc.on('did-navigate', (_e, u) => {
+    if (isGoogleRejected(u)) clearGoogleRejectionCookies(wc.session);
+  });
 }
 
 // "Continue with Google / Apple" opens a small window that reports back to the page that opened it.
@@ -2756,6 +2780,8 @@ function layoutViews() {
     // Show the active view immediately; tab-preload.js already paints the Look ground at document_start so there is no white flash.
     const visible = wanted;
     if (!visible) {
+      // Tabs sleep after counts from when you left the tab, not from when you opened it.
+      if (t.view.getVisible()) t.usedAt = Date.now();
       t.view.setVisible(false);
       if (t.watchTimer) {
         clearTimeout(t.watchTimer);
@@ -2866,7 +2892,8 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   wc.debugger.on('detach', () => { t.toldDark = false; });
   wc.once('destroyed', () => (shield.gone(wcId), tabs.get(id) === t && (enter(t.w), closeTab(id))));
   fitUA(wc);
-  if (ytHost(hostOf(url))) wc.setUserAgent(HONEST_UA);
+  if (hostOf(url) === GOOGLE_AUTH) wc.setUserAgent(GOOGLE_AUTH_UA);
+  else if (ytHost(hostOf(url))) wc.setUserAgent(HONEST_UA);
   if (t.bgHold) wc.setAudioMuted(true);
   if (wc.session === session.defaultSession) pass.addTab(wc, win); // the extension lives in the shared session only
   // whatever the page does is about the window it is in (a tab can move to another one)
@@ -2987,7 +3014,7 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
   on('did-stop-loading', paint);
   // Kani's look on this site (tint or reader), each time a page of it loads; the ground under the page is the new
   // page's from the moment it is asked for (going from an untinted site to a tinted one flashed white).
-  on('did-start-navigation', (d) => d && d.isMainFrame && !d.isSameDocument && !t.app && isWeb(d.url) && viewGround(t, lookOf(d.url)));
+  on('did-start-navigation', (d) => d && d.isMainFrame && !d.isSameDocument && !t.app && isWeb(d.url) && (viewGround(t, lookOf(d.url)), signInHost(d.url) && letGo(t)));
   on('dom-ready', () => lookOn(wc));
   // dom-ready speaks for the tab's own page only: a frame the page made or filled after it (an embed, a chat pane)
   // is tinted when it has loaded, not at the next look switch.
@@ -3810,7 +3837,27 @@ function sleepTab(t) {
   t.asleep = t.lazy = true;
   t.painted = false;
   t.view.setVisible(false);
-  wc.loadURL('about:blank').catch(() => {});
+  // the load is said to be done a moment before the page stops counting as loading
+  wc.loadURL('about:blank').catch(() => {}).then(() => setTimeout(() => endProcess(t, wc), 1000));
+}
+// The blank page stays in the old page's process, which kept everything that page had taken (measured 12-21). So once
+// a tab is asleep its process is ended, unless a page that is awake lives in it too (the same site in another tab, or
+// a frame). Waking the tab starts a new one; Back and Forward are kept by Kani, not by the page.
+function endProcess(t, wc) {
+  const blank = (x) => !!x && x.asleep && live(x) && x.view.webContents.getURL() === 'about:blank' && !x.view.webContents.isLoading();
+  if (!blank(t) || t.view.webContents !== wc) return;
+  const pid = wc.getOSProcessId();
+  if (!pid) return;
+  const asleep = new Set([...tabs.values()].filter(blank).map((x) => x.view.webContents));
+  const shared = require('electron').webContents.getAllWebContents().some((w) => {
+    if (asleep.has(w) || w.isDestroyed()) return false;
+    try {
+      return w.getOSProcessId() === pid || w.mainFrame.framesInSubtree.some((f) => f.osProcessId === pid);
+    } catch {
+      return true; // a page that can not say is left alone
+    }
+  });
+  if (!shared) wc.forcefullyCrashRenderer();
 }
 // Right-click > Sleep tab: the same rules as the sweep, without the wait.
 function canSleep(id) {
@@ -3861,9 +3908,19 @@ function wake(t) {
     if (e[at + 1] && e[at + 1].url === 'about:blank') (nav.removeEntryAtIndex(at + 1), nav.removeEntryAtIndex(at));
   }).catch(() => {});
 }
-function sleepSweep() {
+// How many minutes a tab may be left before it sleeps: Tabs sleep after, or less when that frees memory you need.
+// A tab an agent opened: 10, and 5 when the PC is low on memory. Your own: 10 when it is low. One you typed in keeps
+// the full time, since a half-written post may not say it wants keeping. Never means never, for all of them.
+const LOW_MEMORY = 0.15; // the share of the PC's memory still free
+function sleepAfter(t, low) {
   const min = +settings.sleepMin || 0;
-  if (!min) return;
+  if (!min || t.typedAt === t.url) return min;
+  if (t.claude && !t.adopted) return Math.min(min, low ? 5 : 10);
+  return low ? Math.min(min, 10) : min;
+}
+function sleepSweep() {
+  if (!(+settings.sleepMin || 0)) return;
+  const low = os.freemem() / os.totalmem() < LOW_MEMORY;
   const now = Date.now();
   each(() => {
     const shown = new Set(shownIds());
@@ -3871,7 +3928,7 @@ function sleepSweep() {
     for (const id of order) {
       const t = tabs.get(id);
       if (!t || t.lazy || t.app || !isWeb(t.url) || t.loading || t.audible || shown.has(id) || id === activeId) continue;
-      if (!live(t) || t.view.webContents.isDevToolsOpened() || now - (t.usedAt || now) < min * 60000) continue;
+      if (!live(t) || t.view.webContents.isDevToolsOpened() || now - (t.usedAt || now) < sleepAfter(t, low) * 60000) continue;
       sleepTab(t);
       n++;
     }
@@ -4279,6 +4336,7 @@ function onKey(e, input, tab) {
     return cmd('switchend');
   }
   if (input.type !== 'keyDown') return;
+  if (tab && !input.control && !input.meta && !input.alt && (input.key || '').length === 1) tab.typedAt = tab.url; // sleepAfter
   if (keyCapture && !tab) return;
   const k = (input.key || '').toLowerCase();
   const c = input.control || input.meta;
@@ -4906,7 +4964,12 @@ const SCROLLBAR = `
 const allLook = () => settings.siteLook || (settings.material === 'planet' || settings.material === 'clear' ? 'tint' : 'off');
 // What a tinted page's ground opens onto: Planet's world, Clear's desktop behind the window, or nothing.
 const seeThrough = () => (settings.material === 'planet' ? 'planet' : settings.material === 'clear' ? 'clear' : false);
-const lookOf = (url) => ((settings.looks || {})[hostOf(url)]) || allLook();
+// Pages on this PC (localhost, 127.0.0.1) start as made: you are looking at your own colours there (Sean 12-21).
+// ui.js effectiveSiteLook says the same for the toolbar button.
+const defaultLook = (url) => (isLocalDev(url) ? 'off' : allLook());
+// Sign-in pages are never touched: recolouring one rewrites it and holds Chromium's debugger on it, and Google's was
+// hard to read besides (12-22).
+const lookOf = (url) => (signInHost(url) ? 'off' : ((settings.looks || {})[hostOf(url)]) || defaultLook(url));
 // Planet: the darker tone is always the ground, as in the UI (ui.js applyLook), so the page and Kani agree.
 const darkFirst = (p) => { const v = sitelook.palette(p, false); const l = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return l(v.a) > l(v.b); };
 // The colours as the UI shows them (hue shift, strength, swap and Planet's dark ground already applied), else
@@ -5242,6 +5305,14 @@ function viewGround(t, look) {
 // A tinted page is always told the system is dark, whatever the look: told by the look's ground, X swapped its own
 // theme with every look switch and rebuilt half its page under the tint. Only the page is told (through its dev
 // tools), so Kani's window can still follow the look. Other pages are told what the window is.
+// tellDark's hold on a page outlives the page: let go of before a sign-in page loads (the live view keeps its own)
+function letGo(t) {
+  const wc = t.view.webContents;
+  if (!wc.debugger.isAttached() || [agentPip, agentStage].some((p) => p && p.dbg === wc)) return;
+  try {
+    wc.debugger.detach();
+  } catch {}
+}
 function tellDark(t, on) {
   const d = t.view.webContents.debugger;
   if (!on) {
@@ -5279,17 +5350,18 @@ function setLook(host, look) {
   settings.looks = { ...(settings.looks || {}) };
   if (!look) delete settings.looks[host];
   else settings.looks[host] = look;
-  showLook(host, look || allLook());
+  showLook(host, look || defaultLook('http://' + host));
   push();
 }
 function lookMenu(at) {
   const t = tabs.get(activeId);
   const host = t && isWeb(t.url) ? hostOf(t.url) : '';
   if (!host) return menu.popup(win, [{ label: 'Open a website to give it Kani\'s look', head: true }]);
+  if (signInHost(t.url)) return menu.popup(win, [{ label: 'Sign-in pages stay as made', head: true }]);
   const now = lookOf(t.url);
   // The site's own setting, if it has one; without one it follows Websites in Look, named on the first row.
   const own = (settings.looks || {})[host] || null;
-  const all = allLook();
+  const all = defaultLook(t.url);
   // Resting on a row shows that look on the page; it only stays if you click.
   let shown = now;
   const peek = (look) => {
@@ -5466,7 +5538,13 @@ function createWindow(init = {}) {
   });
   // The window says it is Kani itself. Without this it carried no app ID of its own, and a taskbar that matches
   // windows to pins (Paddock) gave it to an app shortcut that also starts Kani.exe (The Grid), so Kani never showed.
-  if (process.platform === 'win32' && !SHOT) w.win.setAppDetails({ appId: app.isPackaged ? 'com.seankani.browser' : 'com.seankani.browser.dev' });
+  if (process.platform === 'win32' && !SHOT) {
+    // Run from source, the taskbar called it Electron, and pinning it pinned a bare electron.exe (12-21): there the
+    // button says Kani and its pin opens the built app.
+    const built = path.join(__dirname, 'dist', 'Kani-win32-x64', 'Kani.exe');
+    w.win.setAppDetails(app.isPackaged || !fs.existsSync(built) ? { appId: app.isPackaged ? 'com.seankani.browser' : 'com.seankani.browser.dev' }
+      : { appId: 'com.seankani.browser.dev', appIconPath: built, appIconIndex: 0, relaunchCommand: `"${built}"`, relaunchDisplayName: 'Kani' });
+  }
   if (init.private) {
     // Its own cookies and storage, held in memory only and gone when the last private window closes.
     w.private = true;
@@ -6270,11 +6348,7 @@ function setupIpc() {
       lookRev++;
       uiLook = null;
     }
-    if (patch && 'siteLook' in patch && settings.looks) {
-      const nextLooks = { ...settings.looks };
-      for (const [h, v] of Object.entries(nextLooks)) if (v === 'tint' || v === 'off') delete nextLooks[h];
-      settings.looks = nextLooks;
-    }
+    // Websites (siteLook) is only the default: a site you set yourself keeps its look. It used to wipe them all.
     if (lookChanged || modeChanged) applyLook();
     else if (patch && 'see' in patch && settings.material === 'clear') readGlass(300);
     if (patch && patch.siteAccent) for (const t of tabs.values()) tintTab(t);
@@ -6362,9 +6436,10 @@ function setupIpc() {
     const t = tabs.get(activeId);
     const host = t && isWeb(t.url) ? hostOf(t.url) : '';
     if (!host) return cmd('say', 'Open a website to toggle tint');
+    if (signInHost(t.url)) return cmd('say', 'Sign-in pages stay as made');
     const next = lookOf(t.url) === 'tint' ? 'off' : 'tint';
     setLook(host, next);
-    cmd('say', next === 'tint' ? 'Site tinted' : 'Original site');
+    cmd('say', (next === 'tint' ? 'Tint on for ' : 'Tint off for ') + host);
   });
   // The Google accounts you are signed into in Kani, from Gmail's unread feed: address and unread count.
   // Used so adding Gmail to Mail is a click on your address instead of typing it.
@@ -8113,6 +8188,83 @@ function shotRun() {
         srv.close();
       }, +arg('at') || 5000));
     }
+    // --do=sitelooks: with Websites on Tint, pages on this PC start as made, a site set by hand keeps its look when
+    // Websites is switched both ways, and the toolbar button agrees. Prints SITELOOKS; "ok" must be true.
+    else if (act === 'sitelooks') {
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const srv = require('http').createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<title>local</title><p>words'));
+      srv.listen(0, '127.0.0.1', () => setTimeout(async () => {
+        const js = (code) => win.webContents.executeJavaScript(code);
+        const websites = async (v) => (await js(`api.send('settings:set', { siteLook: '${v}' })`), pause(500));
+        const lit = () => js("document.querySelector('#b-site').classList.contains('live')");
+        const at = 'http://127.0.0.1:' + srv.address().port + '/';
+        await websites('tint');
+        const id = createTab(at);
+        await pause(2000);
+        const tinted = () => tabs.get(id).view.webContents.executeJavaScript("!!document.getElementById('__kani_tint')");
+        const fresh = { look: lookOf(at), page: await tinted(), button: await lit(), web: lookOf('https://example.com/') };
+        await js("api.send('site:tint-toggle')");
+        await pause(1500);
+        const picked = { look: lookOf(at), page: await tinted(), button: await lit() };
+        setLook('example.com', 'off');
+        await websites('off');
+        const flipped = { local: lookOf(at), site: lookOf('https://example.com/'), other: lookOf('https://example.org/') };
+        await websites('tint');
+        const again = { local: lookOf(at), site: lookOf('https://example.com/'), other: lookOf('https://example.org/') };
+        const ok = JSON.stringify([fresh, picked, flipped, again]) === JSON.stringify([
+          { look: 'off', page: false, button: false, web: 'tint' }, { look: 'tint', page: true, button: true },
+          { local: 'tint', site: 'off', other: 'off' }, { local: 'tint', site: 'off', other: 'tint' }]);
+        console.log('SITELOOKS', JSON.stringify({ ok, fresh, picked, flipped, again }));
+        srv.close();
+      }, +arg('at') || 4000));
+    }
+    // --do=sleepmem: two heavy 3D pages (tools/heavy-test.html) behind the others are put to sleep. Prints SLEEPMEM
+    // with Kani's private memory before and after, in MB; "ok" means their processes ended and at least 60% of the
+    // graphics memory they added came back ("all" is noisy: a hidden run keeps its pictures in the main process).
+    // Then SLEEPWAKE: both load again when asked for, and the time to sleep counts from leaving a tab.
+    else if (act === 'sleepmem') {
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const html = fs.readFileSync(path.join(__dirname, 'tools', 'heavy-test.html'));
+      const srv = require('http').createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html));
+      srv.listen(0, '127.0.0.1', () => setTimeout(async () => {
+        const mem = () => {
+          const by = {};
+          for (const p of app.getAppMetrics()) by[p.type] = (by[p.type] || 0) + Math.round((p.memory.privateBytes || 0) / 1024);
+          return { all: Object.values(by).reduce((a, b) => a + b, 0), gpu: by.GPU || 0, pages: by.Tab || 0 };
+        };
+        const start = mem();
+        const ids = [];
+        for (let i = 0; i < 2; i++) {
+          ids.push(createTab('http://127.0.0.1:' + srv.address().port + '/' + i));
+          await pause(2500);
+        }
+        createTab('');
+        await pause(2000);
+        const awake = mem();
+        const pids = ids.map((id) => tabs.get(id).view.webContents.getOSProcessId());
+        sleepNow(ids);
+        await pause(+arg('think') || 5000);
+        const asleep = mem();
+        const ended = pids.every((pid) => !app.getAppMetrics().some((p) => p.pid === pid));
+        const back = (awake.gpu - asleep.gpu) / Math.max(1, awake.gpu - start.gpu);
+        console.log('SLEEPMEM', JSON.stringify({ ok: ids.every((id) => tabs.get(id).asleep) && ended && back > 0.6, ended, gpuBack: Math.round(back * 100) + '%', start, awake, asleep }));
+        // one wakes by being looked at, the other behind it because an agent asked for it
+        const [a, b] = ids.map((id) => tabs.get(id));
+        const words = (t) => t.view.webContents.executeJavaScript('document.body.innerText').catch(() => 'gone');
+        activate_(ids[0]);
+        b.claude = true;
+        await claudeHooks().wake(ids[1]);
+        await pause(1500);
+        const woke = { looked: (await words(a)).trim(), agent: (await words(b)).trim(), behind: !b.view.getVisible(), at: [a, b].every((t) => t.view.webContents.getURL() === t.url) };
+        // the time counts from leaving the tab: opened "an hour ago", left now, it must be fresh
+        a.usedAt = Date.now() - 3600000;
+        activate_(order[order.length - 1]);
+        const left = Date.now() - a.usedAt < 5000;
+        const after = { theirs: sleepAfter({ url: 'x', claude: true }, false), theirsLow: sleepAfter({ url: 'x', claude: true }, true), yours: sleepAfter({ url: 'x' }, false), yoursLow: sleepAfter({ url: 'x' }, true), typed: sleepAfter({ url: 'x', typedAt: 'x' }, true) };
+        console.log('SLEEPWAKE', JSON.stringify({ ok: woke.looked.includes('heavy') && woke.agent.includes('heavy') && woke.behind && woke.at && left && Object.values(after).join() === '10,5,30,10,30', woke, left, after }));
+        srv.close();
+      }, +arg('at') || 4000));
+    }
     // --do=handoff --peekhold=1: a page that hands a link to an app (as x.ai does to Grokbot) the moment it loads.
     // In a link's preview it must get nothing: no box, the window still answering, the preview still up; a link to a
     // file must not be saved by resting on it. In the tab in front it asks with a card on the page, and the window
@@ -8727,23 +8879,32 @@ app.whenReady().then(async () => {
   // Kani Shields: tracking parameters come off a page's address and http becomes https before the request leaves.
   // Not asked for here: a session keeps only the last onBeforeRequest it is given, and that is shield.js's, so the
   // one that stood here never ran. shield.js shows each page address to harden.rewrite first (shield.first, below).
-  // Unified request headers: Google sign-in Firefox UA + Kani Shields (Sec-GPC: 1 + cross-origin Referrer trim).
+  // Kani Shields' request headers (Sec-GPC: 1 + cross-origin Referrer trim). Google's sign-in gets Electron's native UA
+  // without Kani's app token, and every other header goes out exactly as Chromium wrote it.
   ses.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (d, cb) => {
+    try {
+      if (hostOf(d.url) === GOOGLE_AUTH || (d.resourceType !== 'mainFrame' && d.webContents && hostOf(d.webContents.getURL()) === GOOGLE_AUTH)) {
+        const headers = { ...d.requestHeaders };
+        const uaKey = Object.keys(headers).find((k) => k.toLowerCase() === 'user-agent') || 'User-Agent';
+        if (GOOGLE_AUTH_UA && headers[uaKey] !== GOOGLE_AUTH_UA) {
+          headers[uaKey] = GOOGLE_AUTH_UA;
+          return cb({ requestHeaders: headers });
+        }
+        return cb({});
+      }
+    } catch {}
     const headers = { ...d.requestHeaders };
-    const isGoogleAuth = /^https:\/\/accounts\.google\.com\//i.test(d.url);
     const stripCookie = otherCompany(d, headers.Origin || headers.origin);
     const shieldsOn = settings.shields !== false;
     let refKey = '';
     for (const k of Object.keys(headers)) {
       const low = k.toLowerCase();
-      if (isGoogleAuth && (low === 'user-agent' || low.startsWith('sec-ch-ua'))) { delete headers[k]; continue; }
       if (stripCookie && low === 'cookie') { delete headers[k]; continue; }
       if (shieldsOn) {
         if (low === 'device-memory' || low === 'sec-ch-device-memory') headers[k] = '8';
         else if (low === 'referer') refKey = k;
       }
     }
-    if (isGoogleAuth) headers['User-Agent'] = FIREFOX;
     if (shieldsOn) {
       headers['Sec-GPC'] = '1';
       if (refKey && headers[refKey]) {
@@ -9023,6 +9184,9 @@ app.whenReady().then(async () => {
       .catch((err) => console.error('Chrome Web Store extensions:', err));
   }, 800);
   loadData();
+  // If a restored tab was stuck on Google's signin/rejected screen, clear the poisoned pre-sign-in cookies now.
+  const allSavedTabs = [...(Array.isArray(saved.tabs) ? saved.tabs : []), ...((Array.isArray(saved.more) ? saved.more : []).flatMap((m) => (m && Array.isArray(m.tabs) ? m.tabs : [])))];
+  if (allSavedTabs.some((t) => t && isGoogleRejected(t.url))) clearGoogleRejectionCookies(ses);
   mark('data-loaded');
   try {
     ses.setSpellCheckerEnabled(true);
@@ -9210,6 +9374,15 @@ function claudeHooks() {
       const t = tabs.get(Number(id));
       return !!(t && t.lazy);
     },
+    // An agent asks for a tab of its own that went to sleep: it loads again where it is, behind the others.
+    wake: async (id) => {
+      const t = tabs.get(Number(id));
+      if (!t || !t.claude || !t.asleep || !live(t)) return;
+      t.lazy = false;
+      startTabLoad(t, boxOfTab(t), () => wake(t));
+      push();
+      for (let i = 0; i < 100 && live(t) && (t.view.webContents.getURL() === 'about:blank' || t.view.webContents.isLoading()); i++) await new Promise((r) => setTimeout(r, 100));
+    },
     errs: (id) => {
       const t = tabs.get(Number(id));
       return t && Array.isArray(t.errs) ? t.errs.slice(-30) : [];
@@ -9221,7 +9394,7 @@ function claudeHooks() {
     // one of Sean's tabs he let Claude click and type in joins Claude's tabs
     adopt: (id) => {
       const t = tabs.get(Number(id));
-      if (t) (t.claude = true), push();
+      if (t) (t.adopted = t.adopted || !t.claude), (t.claude = true), push();
     },
     // a task's cursor on the page is its group's colour, the one its tabs and its pill in Tasks carry
     look: (task) => {
@@ -9362,7 +9535,7 @@ function claudeHooks() {
     seen: (id) => {
       const t = tabs.get(id);
       if (!t) return;
-      t.seen = Date.now();
+      t.seen = t.usedAt = Date.now(); // a tab an agent is using is in use: it does not sleep
       push();
       setTimeout(push, 4100);
     },

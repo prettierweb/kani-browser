@@ -16,9 +16,13 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 // lets go by itself the moment the page is marked data-kin, where the tint's own sheet says the same colour.
 // Put in with insertCSS and not as a style element: there is no document to put one into this early, and a site's
 // own rules for what may be styled (its CSP) or its rebuilt head can not take this away.
+// Google's sign-in page and its auth/BotGuard frames get nothing of Kani's: BotGuard checks for injected globals and
+// wrapped built-in functions and refuses the browser with rrk=46.
+const plain = /(^|\.)(accounts\.google\.com|accounts\.youtube\.com|gds\.google\.com|recaptcha\.net|gstatic\.com)$/i.test(location.hostname)
+  || (location.hostname === 'www.google.com' && location.pathname.startsWith('/recaptcha'));
 // Single-roundtrip preload bootstrap: gets early tint, ad-hide CSS, farble key, and Atrium flag in 1 sync IPC
 // instead of 4 sequential blocking hops on every page load.
-const __kaniBoot = window.top === window ? ipcRenderer.sendSync('page:boot', location.href) || {} : {};
+const __kaniBoot = !plain && window.top === window ? ipcRenderer.sendSync('page:boot', location.href) || {} : {};
 try {
   // The page's own ground is painted under everything even while the page is invisible (Wikipedia's grey), so it goes too.
   const held = 'html:not([data-kin]):not(#__kani_)';
@@ -286,16 +290,16 @@ try {
   if (key && contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: farble, args: [key] });
 } catch {}
 
-contextBridge.exposeInMainWorld('__kaniPrompt', (msg, value) => ipcRenderer.sendSync('page:prompt', String(msg ?? ''), String(value ?? '')));
+if (!plain) contextBridge.exposeInMainWorld('__kaniPrompt', (msg, value) => ipcRenderer.sendSync('page:prompt', String(msg ?? ''), String(value ?? '')));
 // The "Back to tab" button Kani puts over a video floating inside its own window (main.js, pipMiniPage).
-contextBridge.exposeInMainWorld('__kaniPipBack', () => ipcRenderer.send('tab:pip-back'));
+if (!plain) contextBridge.exposeInMainWorld('__kaniPipBack', () => ipcRenderer.send('tab:pip-back'));
 // The pane's drag and resize grips: the pointer's movement in window points.
-contextBridge.exposeInMainWorld('__kaniPipBox', (op, dx, dy) => ipcRenderer.send('tab:pip-box', String(op), +dx || 0, +dy || 0));
+if (!plain) contextBridge.exposeInMainWorld('__kaniPipBox', (op, dx, dy) => ipcRenderer.send('tab:pip-box', String(op), +dx || 0, +dy || 0));
 const swap = `(() => {
   const ask = window.__kaniPrompt;
   window.prompt = function prompt(message, value) { const r = ask(message === undefined ? '' : message, value === undefined ? '' : value); return r === null ? null : String(r); };
 })();`;
-if (contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(swap) });
+if (!plain && contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(swap) });
 // Passkeys: a page's silent ask (mediation "conditional", meant for suggestions in a sign-in field) puts up
 // Windows' Security box on every visit. Kani answers it as Chrome does when you never pick a passkey: nothing,
 // until the page gives up. A passkey asked for by a button still works.
@@ -310,13 +314,13 @@ const quiet = `(() => {
   }
   if (window.PublicKeyCredential && PublicKeyCredential.isConditionalMediationAvailable) PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false);
 })();`;
-if (contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(quiet) });
+if (!plain && contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(quiet) });
 // Payment buttons: Electron has PaymentRequest but no payment service behind it, so Google Pay's button said ready
 // and then did nothing when clicked. Without it, Google Pay opens its own pay.google.com window (as in Firefox) and
 // shops fall back to their card form. Apple Pay only exists in Safari.
 const noPay = `for (const k of ['PaymentRequest', 'PaymentResponse', 'PaymentAddress', 'PaymentRequestUpdateEvent', 'PaymentMethodChangeEvent']) delete window[k];`;
-if (contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(noPay) });
-else webFrame.executeJavaScript(swap);
+if (!plain && contextBridge.executeInMainWorld) contextBridge.executeInMainWorld({ func: new Function(noPay) });
+else if (!plain) webFrame.executeJavaScript(swap);
 
 // A page's "choose file" opens Atrium's picker (when Atrium is on this PC) instead of Windows' window. The files
 // come back from Kani's main process and are put in the page's file box as if chosen the usual way.
@@ -696,7 +700,7 @@ if (window.top === window) {
   };
 
   // Capture web Notification() calls from signed-in sites into Kani's Notification Center.
-  try {
+  if (!plain) try {
     contextBridge.exposeInMainWorld('__kaniNotify', (title, body) => {
       ipcRenderer.send('page:notify', { title: String(title || '').slice(0, 120), body: String(body || '').slice(0, 260), url: location.href, host: location.hostname });
     });
