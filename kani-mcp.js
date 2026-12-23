@@ -148,7 +148,7 @@ const TOOLS = [
   {
     name: 'upload',
     description:
-      "Attach a local file (such as a resume PDF/DOCX) to a file upload field or Attach button (number n from controls). Only allows standard document/image types (.pdf, .docx, .doc, .txt, .md, .png, .jpg, .webp, .csv) under 20 MB.",
+      "Attach a local file (documents, images, video, audio, or archives: .pdf, .docx, .doc, .txt, .md, .csv, .json, .zip, .png, .jpg, .webp, .gif, .svg, .heic, .mp4, .mov, .webm, .mp3, .wav, .m4a) under 50 MB to a file upload field or Attach button (number n from controls).",
     inputSchema: {
       type: 'object',
       properties: {

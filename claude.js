@@ -815,9 +815,15 @@ async function answer_(ask, opened) {
     if (!filePath || !fs.existsSync(filePath)) return { error: `File not found: ${filePath}` };
     const st = fs.statSync(filePath);
     if (!st.isFile()) return { error: `Not a file: ${filePath}` };
-    if (st.size > 20 * 1024 * 1024) return { error: 'File is larger than 20 MB.' };
+    if (st.size > 50 * 1024 * 1024) return { error: 'File is larger than 50 MB.' };
     const ext = path.extname(filePath).toLowerCase();
-    const MIME = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.txt': 'text/plain', '.rtf': 'application/rtf', '.md': 'text/markdown', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.csv': 'text/csv' };
+    const MIME = {
+      '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.txt': 'text/plain', '.rtf': 'application/rtf', '.md': 'text/markdown', '.csv': 'text/csv', '.json': 'application/json', '.zip': 'application/zip',
+      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.heic': 'image/heic',
+      '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+      '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4'
+    };
     if (!MIME[ext]) return { error: `Unsupported upload file type "${ext}". Allowed: ${Object.keys(MIME).join(', ')}` };
     const low = filePath.toLowerCase();
     if (/(?:^|[\\/])(?:\.env|\.ssh|id_rsa|credentials|secrets|appdata)(?:[\\/]|$)|\.(?:pem|key|pfx|p12)$/i.test(low)) {
