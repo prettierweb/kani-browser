@@ -81,9 +81,29 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' } }, required: ['tab'] },
   },
   {
+    name: 'navigate',
+    description: "Navigate an existing tab directly to a URL or search query without opening a new tab. Returns the final address, text, and available controls.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, url: { type: 'string', description: 'URL or search query' } }, required: ['url'] },
+  },
+  {
+    name: 'reload',
+    description: "Reload a tab in Sean's Kani browser (set hard: true to bypass cache).",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, hard: { type: 'boolean', description: 'Bypass cache (default false)' } } },
+  },
+  {
+    name: 'forward',
+    description: "Go forward one page in a tab in Sean's Kani browser.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' } } },
+  },
+  {
+    name: 'drag',
+    description: "Drag from control number `from` to control number `to` (from controls) for sliders, drag-and-drop lists, or reordering items.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, from: { type: 'number', description: 'Source control number from controls' }, to: { type: 'number', description: 'Destination control number from controls' } }, required: ['from', 'to'] },
+  },
+  {
     name: 'scroll',
-    description: "Scroll a tab in Sean's Kani browser: down or up with 55% overlap (amount, default 1 = 45% of screen so form rows are never skipped), or to the top or bottom. Gives back how far down it is, the text on screen, and the numbered controls on screen.",
-    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'] }, amount: { type: 'number' } } },
+    description: "Scroll a tab (or a specific control's scroll container when n is set): down/up/left/right, top/bottom, or into_view to center control n.",
+    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom', 'left', 'right', 'into_view'] }, amount: { type: 'number' }, n: { type: 'number', description: 'Optional control number from controls to scroll into view or scroll its container' } } },
   },
   {
     name: 'review',
@@ -110,8 +130,18 @@ const TOOLS = [
   {
     name: 'click',
     description:
-      "Press thing number n (from controls) on a tab in Sean's Kani browser. A cursor he can watch glides there first. Pressing something that sends, posts, buys or deletes, or first using one of his own tabs, waits for his Allow on the page. Gives back what is on screen after and what can be pressed now.",
-    inputSchema: { type: 'object', properties: { tab: { type: 'number', description: 'Tab id from tabs' }, n: { type: 'number', description: 'Number from controls' } }, required: ['n'] },
+      "Press control number n (from controls) on a tab in Sean's Kani browser. Supports single/double click, left/right/middle button, and modifier keys. Automatically handles sticky headers and Kani cursor overlays.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: { type: 'number', description: 'Tab id from tabs' },
+        n: { type: 'number', description: 'Number from controls' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button (default left)' },
+        clicks: { type: 'number', enum: [1, 2], description: '1 for click, 2 for double-click (default 1)' },
+        modifiers: { type: 'array', items: { type: 'string', enum: ['Shift', 'Control', 'Alt', 'Meta'] }, description: 'Optional modifier keys held during click' },
+      },
+      required: ['n'],
+    },
   },
   {
     name: 'type',
@@ -148,21 +178,23 @@ const TOOLS = [
   {
     name: 'upload',
     description:
-      "Attach a local file (documents, images, video, audio, or archives: .pdf, .docx, .doc, .txt, .md, .csv, .json, .zip, .png, .jpg, .webp, .gif, .svg, .heic, .mp4, .mov, .webm, .mp3, .wav, .m4a) under 50 MB to a file upload field or Attach button (number n from controls).",
+      "Attach one or multiple local files (documents, images, video, audio, or archives: .pdf, .docx, .doc, .txt, .md, .csv, .json, .zip, .png, .jpg, .webp, .gif, .svg, .heic, .mp4, .mov, .webm, .mp3, .wav, .m4a) under 50 MB each to a file upload field or Attach button (number n from controls).",
     inputSchema: {
       type: 'object',
       properties: {
         tab: { type: 'number', description: 'Tab id from tabs' },
         n: { type: 'number', description: 'Number of the file field or Attach button from controls' },
-        path: { type: 'string', description: 'Absolute path to the local file to upload' },
+        path: { type: 'string', description: 'Absolute path to a single local file to upload' },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Array of absolute local file paths for multi-file upload' },
+        append: { type: 'boolean', description: 'Set true to keep already-attached files and append new ones (default false)' },
       },
-      required: ['n', 'path'],
+      required: ['n'],
     },
   },
   {
     name: 'fill_form',
     description:
-      "Batch-fill multiple form fields in a single call, including text inputs, dropdowns, file uploads, and checkboxes/radios. Pass fields: [{ n, text|option|path|checked, mode?: 'type'|'select'|'click'|'check'|'upload', label?, overwrite? }]. Setting checked: true/false is idempotent (only clicks if the checkbox/radio is not already in that state). Returns per-field status and verification.",
+      "Batch-fill up to 100 form fields in a single call, including text inputs, dropdowns, single/multi file uploads, and verified checkboxes/radios. Pass fields: [{ n, text|option|path|paths|checked, mode?: 'type'|'select'|'click'|'check'|'upload', label?, overwrite?, append? }]. Setting checked: true/false is idempotent and verifies the resulting state.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -177,7 +209,9 @@ const TOOLS = [
               text: { type: 'string' },
               option: { type: 'string' },
               path: { type: 'string' },
-              checked: { type: 'boolean', description: 'Desired state for checkbox/radio/switch controls (idempotent)' },
+              paths: { type: 'array', items: { type: 'string' } },
+              append: { type: 'boolean' },
+              checked: { type: 'boolean', description: 'Desired state for checkbox/radio/switch controls (idempotent + verified)' },
               label: { type: 'string' },
               overwrite: { type: 'boolean' },
             },
@@ -191,25 +225,30 @@ const TOOLS = [
   {
     name: 'wait_for',
     description:
-      "Wait until text appears (or disappears with gone: true) on the page, up to timeoutMs (default 5000). Useful for multi-step forms, spinners, and resume parsing.",
+      "Wait until text appears/disappears, URL contains a substring, or control n appears/becomes enabled, up to timeoutMs (default 5000, max 30000).",
     inputSchema: {
       type: 'object',
       properties: {
         tab: { type: 'number', description: 'Tab id from tabs' },
-        text: { type: 'string', description: 'Text to wait for (optional; if omitted, waits timeoutMs)' },
-        gone: { type: 'boolean', description: 'Wait for text to disappear instead of appear' },
-        timeoutMs: { type: 'number', description: 'Max wait in ms (default 5000, max 20000)' },
+        text: { type: 'string', description: 'Text to wait for (optional)' },
+        url: { type: 'string', description: 'URL substring to wait for (optional)' },
+        n: { type: 'number', description: 'Control number to wait for (optional)' },
+        enabled: { type: 'boolean', description: 'When waiting for control n, wait until it is enabled (not disabled)' },
+        gone: { type: 'boolean', description: 'Wait for condition to disappear instead of appear' },
+        timeoutMs: { type: 'number', description: 'Max wait in ms (default 5000, max 30000)' },
       },
     },
   },
   {
     name: 'press_key',
-    description: "Press a keyboard key (e.g. 'Escape', 'Tab', 'Enter', 'ArrowDown', 'ArrowUp') in the tab.",
+    description: "Press a keyboard key (e.g. 'Escape', 'Tab', 'Enter', 'ArrowDown', 'a', 'v') with optional target control n and modifiers (Control, Shift, Alt, Meta).",
     inputSchema: {
       type: 'object',
       properties: {
         tab: { type: 'number', description: 'Tab id from tabs' },
-        key: { type: 'string', description: 'Key name: Escape, Tab, Enter, ArrowDown, ArrowUp, Backspace, etc.' },
+        key: { type: 'string', description: 'Key name: Escape, Tab, Enter, ArrowDown, ArrowUp, Backspace, a, c, v, etc.' },
+        n: { type: 'number', description: 'Optional control number to focus before pressing the key' },
+        modifiers: { type: 'array', items: { type: 'string', enum: ['Shift', 'Control', 'Alt', 'Meta'] }, description: 'Optional modifier keys (e.g. ["Control"] with key "a")' },
       },
       required: ['key'],
     },
@@ -234,6 +273,7 @@ function listed(c, onScreen) {
     (x.value !== undefined && x.value !== '' ? ` = "${x.value}"` : '') +
     (x.checked !== undefined ? (x.checked ? ' [x]' : ' [ ]') : '') +
     (x.open !== undefined ? (x.open ? ' (open)' : ' (closed)') : '') +
+    (x.disabled ? ' (disabled)' : '') +
     (x.required ? ' (required)' : '') +
     (x.options ? ` options: ${x.options.join(' | ')}` : '') +
     (x.where ? ` (${x.where} the screen)` : '');
@@ -332,7 +372,7 @@ function askOnce(body) {
         });
       },
     );
-    req.on('error', () => done(timedOut ? { error: 'Kani request timed out.' } : { error: 'Kani is not open.', _closed: true }));
+    req.on('error', (err) => done(timedOut ? { error: 'Kani request timed out.', _sent: true } : { error: 'Kani is not open.', _closed: true, _sent: !!(err && err.code !== 'ECONNREFUSED') }));
     req.on('timeout', () => {
       timedOut = true;
       req.destroy();
@@ -341,9 +381,12 @@ function askOnce(body) {
   });
 }
 
+const MUTATIONS = new Set(['click', 'type', 'fill_form', 'upload', 'press_key', 'select', 'drag']);
 async function ask(body) {
   const first = await askOnce(body);
   if (!first._closed || body.do === 'hello') return first;
+  // Never blindly replay a mutation if the socket dropped mid-flight after Kani was already running.
+  if (MUTATIONS.has(body.do) && first._sent) return { error: 'Kani connection dropped after sending mutation; call read/controls to verify state before retrying.' };
   // Auto-launch Kani quietly if an agent invokes MCP while the browser is closed.
   const ok = await launchKani();
   if (!ok) return { error: 'Kani is not open (tried auto-launching it).' };
@@ -425,7 +468,7 @@ async function call_(name, r) {
       ],
     };
   }
-  if (r.part === 'screen' || ['open', 'switch'].includes(name))
+  if (r.part === 'screen' || ['open', 'switch', 'navigate', 'reload', 'forward', 'drag'].includes(name) || Array.isArray(r.batch) || r.uploaded || r.selected || r.verify)
     return {
       content: [
         {

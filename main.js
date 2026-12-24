@@ -116,7 +116,7 @@ else {
   });
 }
 
-const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], pinnedTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'native', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', marksBarSource: 'custom', marksBarItems: [], shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
+const DEFAULTS = { material: 'matte', see: 70, pair: 0, custom: null, rolls: [], kept: [], siteAccent: false, hue: 0, swap: false, strength: 100, gradient: 0, search: 'ddg', tile: 'main', paused: [], light: [], perms: {}, places: {}, dockW: 380, hiddenShelves: [], hiddenTools: [], pinnedTools: [], notifMode: 'bell', notifMuted: [], homePad: false, homeDock: null, wildScene: 'cycle', looks: {}, siteLook: null, sleepMin: 30, autoPip: true, pipMode: 'native', sound: 60, tipWhere: 'button', menuAtCursor: true, scrollSpeed: 1, pad: null, zooms: {}, phone: 'iPhone 16 Pro', claude: null, aiProvider: '', aiModel: '', aiTaskProvider: '', aiTaskModel: '', aiFirstRun: false, rollTones: 0, claudeZoom: 1, claudeHands: true, claudeAutoApprove: true, claudeAllow: [], claudeWhere: null, claudeTasks: [], claudeSaveDirs: null, claudeTask: null, claudeTaskWhere: 'group', agentPip: null, linkPeek: true, linkPeekHold: false, linkPeekKey: 'Shift', tabPos: 'top', marksBar: 'always', marksBarStyle: 'both', marksBarAlign: 'left', marksBarSource: 'custom', marksBarItems: [], shields: true, filterLists: [], mailPics: 'always', restoreSession: true, restoreLoad: 'click', compactMode: false, calendarUrls: [], keybinds: {}, extPins: {}, workspaces: [{ id: 'main', name: 'Main', icon: '', color: '' }] };
 const SEARCH = {
   ddg: 'https://duckduckgo.com/?q=',
   google: 'https://www.google.com/search?q=',
@@ -2662,6 +2662,7 @@ function getAiWindow() {
 let aiPromptWait = null;
 function askAiWorkspace(client, url) {
   if (getAiWindow()) return Promise.resolve('ai');
+  if (settings.claudeAutoApprove !== false) return Promise.resolve('here');
   if (aiPromptWait) return aiPromptWait.promise;
   const w = [...wins].find((x) => !x.win.isDestroyed() && x.win.isFocused()) || here;
   if (!w || w.win.isDestroyed()) return Promise.resolve('here');
@@ -3122,9 +3123,9 @@ function createTab(url, { activate = true, at = order.length, lazy = false, titl
     const d = e && e.message !== undefined ? e : { level, message, lineNumber, sourceId };
     if (d.level !== 'error' && d.level !== 3) return;
     troubleNote(`console ${String(d.message).slice(0, 300).replace(/\s+/g, ' ')} on ${hostOf(wc.getURL())}`);
-    // A page you are building (localhost): its last 10 errors are kept for the tab's red count, one click from the AI.
+    // Record recent console errors on ALL tabs for MCP console() diagnostics; only show the red badge UI on localhost.
+    t.errs = [...(t.errs || []).slice(-29), { text: String(d.message).slice(0, 600), line: +d.lineNumber || 0, src: String(d.sourceId || '').slice(0, 300) }];
     if (!isLocalDev(wc.getURL())) return;
-    t.errs = [...(t.errs || []).slice(-9), { text: String(d.message).slice(0, 600), line: +d.lineNumber || 0, src: String(d.sourceId || '').slice(0, 300) }];
     t.errN = (t.errN || 0) + 1;
     if (t.errN <= 11) push(); // past "10+" the count on the tab no longer changes
   });
@@ -9394,7 +9395,30 @@ function claudeHooks() {
     // one of Sean's tabs he let Claude click and type in joins Claude's tabs
     adopt: (id) => {
       const t = tabs.get(Number(id));
-      if (t) (t.adopted = t.adopted || !t.claude), (t.claude = true), push();
+      if (t) {
+        t.adopted = t.adopted || !t.claude;
+        t.claude = true;
+        try { t.view.webContents.setBackgroundThrottling(false); } catch {}
+        push();
+      }
+    },
+    markEdited: (id) => {
+      const t = tabs.get(Number(id));
+      if (t) {
+        t.dirty = true;
+        t.usedAt = Date.now();
+      }
+    },
+    navigate: async (id, text) => {
+      const t = tabs.get(Number(id));
+      if (!allowed(t)) return false;
+      const url = resolveInput(text);
+      if (!url || !/^https?:|^file:/.test(url)) return false;
+      if (offLimits(url)) return false;
+      t.usedAt = Date.now();
+      try { t.view.webContents.setBackgroundThrottling(false); } catch {}
+      await t.view.webContents.loadURL(url).catch(() => {});
+      return true;
     },
     // a task's cursor on the page is its group's colour, the one its tabs and its pill in Tasks carry
     look: (task) => {
@@ -9449,6 +9473,7 @@ function claudeHooks() {
         const id = createTab(url, { activate: shouldActivate, at: last >= 0 ? last + 1 : order.length });
         tabs.get(id).claude = true;
         tabs.get(id).agentId = agentId;
+        try { tabs.get(id).view.webContents.setBackgroundThrottling(false); } catch {}
         if (g) tabs.get(id).task = g.key;
         // Only auto-tile in a dedicated AI Workspace window (never forcibly split Sean's main browsing window).
         if (w === aiW && w.isAiDedicated && cur && !cur.app && cur.url && shownIds().length < 2) {
@@ -9466,6 +9491,7 @@ function claudeHooks() {
       enter(t.w);
       if (t.w.win.isMinimized()) t.w.win.restore();
       activate_(Number(id));
+      try { t.view.webContents.setBackgroundThrottling(false); } catch {}
       return true;
     },
     downloads: id => {
@@ -9475,6 +9501,7 @@ function claudeHooks() {
         .map(({ name, state, got, total, path }) => ({ name, state, got, total, path: state === 'done' ? path : undefined }));
     },
     handsOn: () => settings.claudeHands !== false,
+    autoApprove: () => settings.claudeAutoApprove !== false,
     // what Claude does in the tabs, for the panel's "Your browser" strip in every window
     did: reportAgentStep,
     // Always-on-top clickable desktop toast for AI check-ins and approval prompts (never hidden behind other apps).

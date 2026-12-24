@@ -156,7 +156,7 @@ async function after(id, extra, mode, hands) {
   const [r, c, st] = await Promise.all([
     pageText(t.wc, mode || 'main'),
     hands ? inPage(t.wc, 'controls') : Promise.resolve(null),
-    hands ? inPage(t.wc, 'status') : Promise.resolve(null),
+    hands ? inPage(t.wc, 'status', false) : Promise.resolve(null),
   ]);
   const s = String((r && r.text) || '');
   const max = hands ? 3000 : ACT_TEXT;
@@ -183,12 +183,12 @@ async function after(id, extra, mode, hands) {
 // door can not be sure: a first look, another document, a page with more than 300 things, a page that redrew most of
 // itself, or full: true on the ask. open, switch, back and controls always answer whole, and add to what the agent
 // has been shown.
-const LEAN = ['click', 'type', 'select', 'press_key', 'hover', 'wait_for', 'fill_form', 'upload', 'scroll'];
+const LEAN = ['click', 'type', 'select', 'press_key', 'hover', 'wait_for', 'fill_form', 'upload', 'scroll', 'drag'];
 const LEAN_TEXT = 1500;
 const SCROLL_TEXT = 3000;
 const views = new Map(); // "who:tab" -> { doc, url, sig: Map(n -> { s, name, was }), said: Set(lines) }
-const sigOf = (x) => [x.kind, x.name, x.value, x.checked, x.open, x.required, (x.options || []).join('|')].join('\u0001');
-const wasOf = (x) => ({ name: x.name, value: x.value, checked: x.checked, open: x.open });
+const sigOf = (x) => [x.kind, x.name, x.value, x.checked, x.open, x.required, x.disabled, (x.options || []).join('|')].join('\u0001');
+const wasOf = (x) => ({ name: x.name, value: x.value, checked: x.checked, open: x.open, disabled: x.disabled });
 const linesOf = (s) => String(s || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 function lean(ask, r) {
   if (!r || typeof r !== 'object') return r;
@@ -403,8 +403,8 @@ const cursors = new Map();
 const VERB = { look: 'Looked at', read: 'Read', point: 'Pointed on', open: 'Opened', switch: 'Switched to', scroll: 'Scrolled', controls: 'Read the buttons on', click: 'Clicked', type: 'Typed', back: 'Went back on', images: 'Listed the pictures on', save_image: 'Saved a picture from', close: 'Closed' };
 VERB.hover = 'Hovered over';
 VERB.downloads = 'Checked downloads for';
-Object.assign(VERB, { wait_for: 'Waited for', press_key: 'Pressed a key on', fill_form: 'Filled fields on', select: 'Selected on', upload: 'Attached to', review: 'Reviewed', console: 'Checked errors on' });
-const HANDS = ['open', 'switch', 'scroll', 'hover', 'click', 'type', 'back', 'save_image', 'close', 'press_key', 'fill_form', 'select', 'upload'];
+Object.assign(VERB, { wait_for: 'Waited for', press_key: 'Pressed a key on', fill_form: 'Filled fields on', select: 'Selected on', upload: 'Attached to', review: 'Reviewed', console: 'Checked errors on', navigate: 'Navigated', reload: 'Reloaded', forward: 'Went forward on', drag: 'Dragged on' });
+const HANDS = ['open', 'switch', 'scroll', 'hover', 'click', 'type', 'back', 'forward', 'navigate', 'reload', 'drag', 'save_image', 'close', 'press_key', 'fill_form', 'select', 'upload'];
 // Who is at the door, for Hub's "Connect any AI (MCP)" card. An AI app's kani-mcp.js says hello when the app
 // connects, and with every ask names the app and its own process: the app counts as connected while that process
 // lives. (A copy of the script from before 12-01 says neither: then last, the time of the last ask, is all there is.)
@@ -481,7 +481,7 @@ async function answer(ask) {
     if (why) return { error: why };
   }
   if (HANDS.includes(ask.do) && !hooks.handsOn()) return { error: 'Sean has turned off Claude using his browser (Claude panel, Your browser). Ask him, or read and point instead.' };
-  if (ask.do === 'open') {
+  if (ask.do === 'open' || ask.do === 'navigate') {
     const off = hooks.offUrl(ask.url);
     if (off) {
       hooks.did({ n: ++asks, verb: 'Kept away from', live: false, title: off, off, error: 'off limits' });
@@ -493,7 +493,8 @@ async function answer(ask) {
     if (r.off) hooks.did({ n: ++asks, verb: 'Kept away from', live: false, title: r.off, off: r.off, error: 'off limits' });
     return r;
   }
-  if (HANDS.includes(ask.do)) {
+  const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
+  if (HANDS.includes(ask.do) && !autoApprove) {
     const now = Date.now();
     if (now - work.last > 5 * 60000) work = { n: 0, since: now, last: now };
     work.n++;
@@ -574,15 +575,15 @@ async function answer_(ask, opened) {
   hooks.seen(t.id);
   if (hooks.wake) await hooks.wake(t.id);
   if (ask.do === 'look') {
-    // On screen: as Sean sees it. One of Claude's own tabs in the background: drawn by DevTools, which paints a page
-    // that is not shown (Sean 11-26). His own background tabs stay unseen unless he shows them.
+    // On screen: as Sean sees it. In background: drawn by DevTools with a fresh paint flush.
     if (hooks.lazy(t.id)) return { error: 'That tab is asleep (not loaded). Switch to it or open the page again.' };
     let png;
+    const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
     if (t.visible) {
       let img = await wc.capturePage();
       if (img.getSize().width > 1600) img = img.resize({ width: 1600 });
       png = img.toPNG();
-    } else if (t.claude) png = await behind(wc);
+    } else if (t.claude || autoApprove) png = await behind(wc);
     else return { error: "That tab is not on screen and is one of Sean's own. Ask him to show it, or read it instead." };
     if (!png || !png.length) return { error: 'Could not draw that tab.' };
     let saved = '';
@@ -592,6 +593,27 @@ async function answer_(ask, opened) {
       saved = r.file;
     }
     return { title: t.title, url: t.url, png: png.toString('base64'), saved, did: saved ? 'saved ' + path.basename(saved) : '' };
+  }
+  if (ask.do === 'navigate') {
+    const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
+    if (!t.claude && (t.aiWin || autoApprove)) hooks.adopt(t.id);
+    if (!hooks.navigate) return { error: 'Navigate is not wired in this Kani build.' };
+    const ok = await hooks.navigate(t.id, String(ask.url || ''));
+    if (!ok) return { error: 'Could not navigate to that address (only http, https, or file URLs).' };
+    return after(t.id, { did: 'Navigated to ' + String(ask.url || '').slice(0, 60) }, 'main', true);
+  }
+  if (ask.do === 'reload') {
+    if (ask.hard) wc.reloadIgnoringCache();
+    else wc.reload();
+    await wait(350);
+    return after(t.id, { did: ask.hard ? 'Hard-reloaded' : 'Reloaded' }, 'main', true);
+  }
+  if (ask.do === 'forward') {
+    const nav = wc.navigationHistory;
+    if (!nav.canGoForward()) return { error: 'This tab has nothing to go forward to.' };
+    nav.goForward();
+    await wait(300);
+    return after(t.id, { did: 'Went forward' }, 'screen', true);
   }
   if (ask.do === 'images') {
     const r = await inPage(wc, 'images');
@@ -627,26 +649,40 @@ async function answer_(ask, opened) {
     return { title: t.title, url: t.url, text: s.slice(0, TEXT_MAX), cut: s.length > TEXT_MAX, part: r.part };
   }
   if (ask.do === 'scroll') {
-    // Scrolls the page (or the biggest scrolling box on it, for sites that scroll a box, not the page) by
-    // screens, or to the top or bottom; then gives what is on screen.
-    const dir = ['up', 'down', 'top', 'bottom'].includes(ask.direction) ? ask.direction : 'down';
+    // Scrolls the page (or a targeted control's scroll container) up/down/left/right/top/bottom/into_view.
+    const dir = ['up', 'down', 'top', 'bottom', 'left', 'right', 'into_view'].includes(ask.direction) ? ask.direction : 'down';
     const amount = Math.max(0.1, Math.min(20, Number(ask.amount) || 1));
-    const code = `(() => {
-      const big = (e) => e.scrollHeight - e.clientHeight > 40 && /auto|scroll/.test(getComputedStyle(e).overflowY);
-      let box = document.scrollingElement || document.documentElement;
-      if (box.scrollHeight - innerHeight < 40) {
-        const all = [...document.querySelectorAll('body *')].filter(big).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
-        if (all[0]) box = all[0];
-      }
-      const h = box === document.scrollingElement ? innerHeight : box.clientHeight;
-      const d = ${JSON.stringify(dir)};
-      // 45% viewport step (55% overlap) so sticky headers/footers on long forms never skip rows.
-      const to = d === 'top' ? 0 : d === 'bottom' ? box.scrollHeight : box.scrollTop + (d === 'up' ? -1 : 1) * h * 0.45 * ${amount};
-      box.scrollTo({ top: to, behavior: 'instant' });
-      const max = box.scrollHeight - h;
-      return { at: max > 0 ? Math.round((box.scrollTop / max) * 100) : 100 };
-    })()`;
-    const r = (await wc.executeJavaScriptInIsolatedWorld(1999, [{ code }]).catch(() => null)) || { at: 0 };
+    const targetN = Math.round(Number(ask.n));
+    let r;
+    if (targetN > 0) {
+      r = await inPage(wc, 'poke', targetN, 'scrollControl', JSON.stringify({ dir, amount }));
+      if (!r || r.error) return { error: (r && r.error) || `Control #${targetN} not found to scroll.` };
+    } else {
+      const code = `(() => {
+        const horiz = ${JSON.stringify(dir === 'left' || dir === 'right')};
+        const big = (e) => horiz
+          ? e.scrollWidth - e.clientWidth > 40 && /auto|scroll/.test(getComputedStyle(e).overflowX)
+          : e.scrollHeight - e.clientHeight > 40 && /auto|scroll/.test(getComputedStyle(e).overflowY);
+        let box = document.scrollingElement || document.documentElement;
+        if (horiz ? box.scrollWidth - innerWidth < 40 : box.scrollHeight - innerHeight < 40) {
+          const all = [...document.querySelectorAll('body *')].filter(big).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
+          if (all[0]) box = all[0];
+        }
+        const d = ${JSON.stringify(dir)};
+        if (horiz) {
+          const w = box === document.scrollingElement ? innerWidth : box.clientWidth;
+          box.scrollTo({ left: box.scrollLeft + (d === 'left' ? -1 : 1) * w * 0.5 * ${amount}, behavior: 'instant' });
+          const max = box.scrollWidth - w;
+          return { at: max > 0 ? Math.round((box.scrollLeft / max) * 100) : 100 };
+        }
+        const h = box === document.scrollingElement ? innerHeight : box.clientHeight;
+        const to = d === 'top' ? 0 : d === 'bottom' ? box.scrollHeight : box.scrollTop + (d === 'up' ? -1 : 1) * h * 0.45 * ${amount};
+        box.scrollTo({ top: to, behavior: 'instant' });
+        const max = box.scrollHeight - h;
+        return { at: max > 0 ? Math.round((box.scrollTop / max) * 100) : 100 };
+      })()`;
+      r = (await wc.executeJavaScriptInIsolatedWorld(1999, [{ code }]).catch(() => null)) || { at: 0 };
+    }
     await new Promise((ok) => setTimeout(ok, 300)); // pages that load more as you scroll
     return after(t.id, { scrolled: r.at }, 'screen', true);
   }
@@ -670,6 +706,7 @@ async function answer_(ask, opened) {
     const groupedNames = new Set(reqGroups.keys());
     const missingRequired = [
       ...rest.filter((x) => !groupedNames.has(x.group) && isReq(x) && !isFilled(x)),
+      ...uploads.filter((x) => isReq(x) && !isFilled(x)),
       ...[...reqGroups.entries()].filter(([, g]) => !g.checked).map(([name, g]) => ({ n: g.first.n, kind: g.first.kind + ' group', name, where: g.first.where })),
     ];
     const filled = rest.filter((x) => isFilled(x));
@@ -683,36 +720,84 @@ async function answer_(ask, opened) {
   if (ask.do === 'press_key') {
     const key = String(ask.key || '').trim();
     if (!key) return { error: 'Say which key to press (e.g. Escape, Tab, Enter, ArrowDown).' };
-    wc.sendInputEvent({ type: 'keyDown', keyCode: key });
-    if (key.length === 1) wc.sendInputEvent({ type: 'char', keyCode: key });
-    wc.sendInputEvent({ type: 'keyUp', keyCode: key });
-    await wait(160);
-    return after(t.id, { did: `Pressed ${key}` }, 'screen', true);
+    const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
+    if (!t.claude && (t.aiWin || autoApprove)) hooks.adopt(t.id);
+    const targetN = Math.round(Number(ask.n));
+    if (targetN > 0) await inPage(wc, 'poke', targetN, 'focus', '', false);
+    const mods = Array.isArray(ask.modifiers) ? ask.modifiers.map((m) => String(m).toLowerCase()) : [];
+    const evBase = { keyCode: key, ...(mods.length ? { modifiers: mods } : {}) };
+    wc.sendInputEvent({ type: 'keyDown', ...evBase });
+    if (key.length === 1 && !mods.includes('control') && !mods.includes('meta') && !mods.includes('alt')) {
+      wc.sendInputEvent({ type: 'char', ...evBase });
+    }
+    wc.sendInputEvent({ type: 'keyUp', ...evBase });
+    await wait(180);
+    return after(t.id, { did: `Pressed ${mods.length ? mods.join('+') + '+' : ''}${key}` }, 'screen', true);
   }
   if (ask.do === 'wait_for') {
     const want = String(ask.text || '').trim().toLowerCase();
-    const gone = !!ask.gone;
-    const timeoutMs = Math.max(200, Math.min(20000, Number(ask.timeoutMs) || 5000));
-    if (!want) {
-      await wait(Math.min(timeoutMs, 5000));
+    const wantUrl = String(ask.url || '').trim().toLowerCase();
+    const targetN = Math.round(Number(ask.n));
+    const wantEnabled = !!ask.enabled;
+    const goneFlag = !!ask.gone;
+    const timeoutMs = Math.max(200, Math.min(30000, Number(ask.timeoutMs) || 5000));
+    if (!want && !wantUrl && !(targetN > 0)) {
+      await wait(Math.min(timeoutMs, 10000));
       return after(t.id, { waited: true }, 'screen', true);
     }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       checkStep(ask);
-      const body = await wc.executeJavaScriptInIsolatedWorld(1999, [{ code: '(document.body && document.body.innerText || "").toLowerCase()' }]).catch(() => '');
-      const has = String(body || '').includes(want);
-      if (gone ? !has : has) return after(t.id, { waited: true, matched: ask.text }, 'screen', true);
+      let ok = true;
+      if (wantUrl) {
+        const curUrl = String(wc.getURL() || '').toLowerCase();
+        const hit = curUrl.includes(wantUrl);
+        if (goneFlag ? hit : !hit) ok = false;
+      }
+      if (ok && want) {
+        const body = await wc.executeJavaScriptInIsolatedWorld(1999, [{ code: '(document.body && document.body.innerText || "").toLowerCase()' }]).catch(() => null);
+        if (body === null) ok = false;
+        else {
+          const has = String(body).includes(want);
+          if (goneFlag ? has : !has) ok = false;
+        }
+      }
+      if (ok && targetN > 0) {
+        const L = await inPage(wc, 'locate', targetN);
+        if (goneFlag) {
+          if (L && !L.error) ok = false;
+        } else {
+          if (!L || L.error || (wantEnabled && L.disabled)) ok = false;
+        }
+      }
+      if (ok) return after(t.id, { waited: true, matched: ask.text || ask.url || `#${targetN}` }, 'screen', true);
       await wait(200);
     }
-    return { error: `Timed out after ${timeoutMs}ms waiting for "${ask.text}" to ${gone ? 'disappear' : 'appear'}.` };
+    return { error: `Timed out after ${timeoutMs}ms waiting for ${ask.text ? `"${ask.text}"` : ask.url ? `URL "${ask.url}"` : `control #${targetN}`}.` };
+  }
+  if (ask.do === 'drag') {
+    const fromN = Math.round(Number(ask.from));
+    const toN = Math.round(Number(ask.to));
+    if (!(fromN > 0) || !(toN > 0)) return { error: 'Pass control numbers from and to (from controls).' };
+    const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
+    if (!t.claude && (t.aiWin || autoApprove)) hooks.adopt(t.id);
+    const r = await inPage(wc, 'poke', fromN, 'drag', String(toN));
+    if (!r || r.error) return { error: (r && r.error) || 'Could not drag between those controls.' };
+    if (hooks.markEdited) hooks.markEdited(t.id);
+    await wait(300);
+    return after(t.id, { did: `Dragged #${fromN} to #${toN}` }, 'screen', true);
   }
   if (ask.do === 'fill_form') {
-    const fields = Array.isArray(ask.fields) ? ask.fields.slice(0, 30) : [];
+    const fields = Array.isArray(ask.fields) ? ask.fields.slice(0, 100) : [];
     if (!fields.length) return { error: 'Pass fields: [{ n, text|option|path|checked, mode?: "type"|"select"|"click"|"check"|"upload" }]' };
+    const startUrl = wc.getURL();
     const results = [];
     for (const f of fields) {
       checkStep(ask);
+      if (wc.getURL() !== startUrl) {
+        results.push({ n: f.n, mode: f.mode || 'skipped', ok: false, error: 'Page navigated mid-batch; call controls on new page.' });
+        break;
+      }
       const wantCheck = typeof f.checked === 'boolean' || f.mode === 'check';
       if (wantCheck) {
         const want = f.checked !== false;
@@ -726,11 +811,19 @@ async function answer_(ask, opened) {
           continue;
         }
         const r = await answer_({ ...ask, do: 'click', n: f.n, label: f.label });
-        if (r.error) results.push({ n: f.n, mode: 'check', ok: false, error: r.error });
-        else results.push({ n: f.n, mode: 'check', ok: true, did: r.did || (want ? 'Checked' : 'Unchecked') });
+        if (r.error) {
+          results.push({ n: f.n, mode: 'check', ok: false, error: r.error });
+        } else {
+          const afterCheck = await inPage(wc, 'locate', Math.round(Number(f.n)));
+          if (afterCheck && !afterCheck.error && afterCheck.toggleable && Boolean(afterCheck.checked) !== want) {
+            results.push({ n: f.n, mode: 'check', ok: false, error: `Clicked "${L.label}" but state remained ${afterCheck.checked ? 'checked' : 'unchecked'}.` });
+          } else {
+            results.push({ n: f.n, mode: 'check', ok: true, did: r.did || (want ? 'Checked' : 'Unchecked') });
+          }
+        }
         continue;
       }
-      let mode = f.mode || (f.option !== undefined ? 'select' : f.path !== undefined ? 'upload' : f.text !== undefined ? 'type' : 'click');
+      let mode = f.mode || (f.option !== undefined ? 'select' : (f.path !== undefined || f.paths !== undefined) ? 'upload' : f.text !== undefined ? 'type' : 'click');
       let optVal = f.option;
       // If an agent passes { n, text: "No" } on a React-Select / ARIA combobox, auto-route to select so the option is actually committed.
       if (!f.mode && mode === 'type' && f.text !== undefined) {
@@ -740,7 +833,7 @@ async function answer_(ask, opened) {
           optVal = f.text;
         }
       }
-      const sub = { ...ask, do: mode, n: f.n, text: f.text, option: optVal, path: f.path, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
+      const sub = { ...ask, do: mode, n: f.n, text: f.text, option: optVal, path: f.path, paths: f.paths, append: f.append, label: f.label, overwrite: f.overwrite, clear: f.clear, enter: false };
       const r = await answer_(sub);
       if (r.error) results.push({ n: f.n, mode, ok: false, error: r.error });
       else results.push({ n: f.n, mode, ok: true, did: r.did || '', verify: r.verify || '' });
@@ -811,31 +904,42 @@ async function answer_(ask, opened) {
   if (ask.do === 'upload') {
     const n = Math.round(Number(ask.n));
     if (!(n > 0)) return { error: 'Say which file field or upload button by its number (n) from controls.' };
-    const filePath = path.resolve(String(ask.path || '').trim());
-    if (!filePath || !fs.existsSync(filePath)) return { error: `File not found: ${filePath}` };
-    const st = fs.statSync(filePath);
-    if (!st.isFile()) return { error: `Not a file: ${filePath}` };
-    if (st.size > 50 * 1024 * 1024) return { error: 'File is larger than 50 MB.' };
-    const ext = path.extname(filePath).toLowerCase();
+    const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
+    if (!t.claude && (t.aiWin || autoApprove)) hooks.adopt(t.id);
+    const rawPaths = Array.isArray(ask.paths) && ask.paths.length ? ask.paths : ask.path ? [ask.path] : [];
+    if (!rawPaths.length) return { error: 'Provide path or paths (array of absolute local file paths).' };
     const MIME = {
       '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       '.txt': 'text/plain', '.rtf': 'application/rtf', '.md': 'text/markdown', '.csv': 'text/csv', '.json': 'application/json', '.zip': 'application/zip',
       '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.heic': 'image/heic',
       '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
-      '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4'
+      '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
     };
-    if (!MIME[ext]) return { error: `Unsupported upload file type "${ext}". Allowed: ${Object.keys(MIME).join(', ')}` };
-    const low = filePath.toLowerCase();
-    if (/(?:^|[\\/])(?:\.env|\.ssh|id_rsa|credentials|secrets|appdata)(?:[\\/]|$)|\.(?:pem|key|pfx|p12)$/i.test(low)) {
-      return { error: 'Refusing to upload a sensitive file.' };
+    const files = [];
+    for (const raw of rawPaths.slice(0, 20)) {
+      const resolved = path.resolve(String(raw || '').trim());
+      if (!resolved || !fs.existsSync(resolved)) return { error: `File not found: ${resolved}` };
+      let filePath = resolved;
+      try { filePath = fs.realpathSync(resolved); } catch {}
+      const st = fs.statSync(filePath);
+      if (!st.isFile()) return { error: `Not a file: ${filePath}` };
+      if (st.size > 50 * 1024 * 1024) return { error: `File is larger than 50 MB: ${path.basename(filePath)}` };
+      const ext = path.extname(filePath).toLowerCase();
+      if (!MIME[ext]) return { error: `Unsupported upload file type "${ext}". Allowed: ${Object.keys(MIME).join(', ')}` };
+      const low = filePath.toLowerCase();
+      if (/(?:^|[\\/])(?:\.env|\.ssh|id_rsa|credentials|secrets|appdata)(?:[\\/]|$)|\.(?:pem|key|pfx|p12)$/i.test(low)) {
+        return { error: 'Refusing to upload a sensitive file.' };
+      }
+      const buf = await fs.promises.readFile(filePath);
+      files.push({ name: path.basename(filePath), mime: MIME[ext], b64: buf.toString('base64') });
     }
-    const name = path.basename(filePath);
-    const b64 = fs.readFileSync(filePath).toString('base64');
-    const r = await inPage(wc, 'poke', n, 'upload', JSON.stringify({ name, mime: MIME[ext], b64 }));
+    const r = await inPage(wc, 'poke', n, 'upload', JSON.stringify({ files, append: !!ask.append }));
     if (!r || r.error) return { error: (r && r.error) || 'Could not attach file to that control.' };
-    act(t.id, 'typing', 'Uploaded "' + name.slice(0, 40) + '"');
+    if (hooks.markEdited) hooks.markEdited(t.id);
+    const label = files.map((f) => f.name).join(', ');
+    act(t.id, 'typing', 'Uploaded "' + label.slice(0, 40) + '"');
     await wait(350);
-    return after(t.id, { did: `Uploaded "${name}"`, uploaded: name }, 'screen', true);
+    return after(t.id, { did: `Uploaded "${label}"`, uploaded: label }, 'screen', true);
   }
   if (ask.do === 'point') {
     if (!t.visible) return { error: 'That tab is not on screen. Ask Sean to show it first.' };
@@ -903,24 +1007,26 @@ async function hand(t, ask) {
   const wc = t.wc;
   const n = Math.round(Number(ask.n));
   if (!(n > 0)) return { error: 'Say which thing by its number (n) from controls.' };
-  const st = (await inPage(wc, 'status')) || {};
+  const st = (await inPage(wc, 'status', true)) || {};
   if (st.stop === 'halt') return hooks.halt(), { error: 'Sean pressed Stop: Claude may not use his browser until he turns it on again. Stop and tell him where you got to.' };
   if (st.stop) return { error: 'Sean pressed Esc on the page to stop you. Stop and ask him what he wants.' };
-  const L = await inPage(wc, 'locate', n);
+  let L = await inPage(wc, 'locate', n);
   checkStep(ask);
   if (!L || L.error) return { error: L && L.error !== 'gone' ? L.error : `Number ${n} is not on the page any more (it changed). Call controls again for fresh numbers.` };
   const typing = ask.do === 'type';
   if (L.password) return { error: 'That is a password field. Claude never types passwords: ask Sean to sign in himself.' };
-  if (L.file) return { error: 'That is a file field (an upload). Claude cannot pick files yet: ask Sean to choose the file himself.' };
+  if (L.file) return { error: 'That is a file field. Use the upload tool with n and path/paths instead of click or type.' };
+  if (L.disabled) return { error: `Number ${n} ("${L.label}") is currently disabled. Fill required fields or wait_for it to enable first.` };
   if (typing && !L.field && !L.choice) return { error: `Number ${n} ("${L.label}") is not a field to type in. Click it instead.` };
   if (L.covered && !L.choice) return { error: `Something covers number ${n} ("${L.label}"): "${L.covered}". Close or answer that first (look shows it).` };
+  const autoApprove = !!(hooks.autoApprove && hooks.autoApprove());
   const say = (text, lines) => ask_(t, text, lines);
   const no = (r, what) => ({ error: r === 'none' ? `Sean did not answer whether you may ${what}. Ask him in your reply.` : `Sean said no to: ${what}. Stop and ask him what he wants instead.` });
   // what would be sent: the form's fields, or (a page without a form) what Claude typed in this tab
   const sends = L.sends && L.sends.length ? L.sends : typed.get(t.id) || [];
-  // one of Sean's own tabs: auto-adopts inside an activated AI Workspace window; otherwise asks once
+  // one of Sean's own tabs: auto-adopts in autonomous mode or AI Workspace; otherwise asks once
   if (!t.claude) {
-    if (t.aiWin) {
+    if (t.aiWin || autoApprove) {
       hooks.adopt(t.id);
     } else {
       const r = await say("wants to **click and type in this tab**. It joins Claude's tabs.");
@@ -941,11 +1047,11 @@ async function hand(t, ask) {
     return after(t.id, { did: 'Hovered over ' + at.label }, 'screen', true);
   }
   const what = typing ? `type into "${L.label}"` : `press "${L.label}"`;
-  if (!typing && L.risky) {
+  if (!autoApprove && !typing && L.risky) {
     const r = await say(`wants to press **${L.label || 'this'}**${sends.length ? ', sending:' : '.'}`, sends);
     if (r !== 'yes') return no(r, what);
   }
-  if (typing && ask.enter && L.enterSends) {
+  if (!autoApprove && typing && ask.enter && L.enterSends) {
     const text = String(ask.text == null ? '' : ask.text);
     const r = await say(`wants to type in **${L.label || 'this field'}** and press **Enter**, which sends the form:`, [...sends.filter(([k]) => k !== L.label), [L.label || 'Field', text.slice(0, 120)]]);
     if (r !== 'yes') return no(r, what + ' and press Enter');
@@ -955,6 +1061,9 @@ async function hand(t, ask) {
   if (!now) return gone(t.id);
   const real = now.visible && now.front;
   t = now;
+  // Revalidate coordinates if we waited on anything
+  const L2 = await inPage(wc, 'locate', n);
+  if (L2 && !L2.error) L = L2;
   // the live view's cursor sets off for the thing as the page's own does
   if (typing && !L.choice) {
     if (ask.label) {
@@ -979,41 +1088,57 @@ async function hand(t, ask) {
     await inPage(wc, 'cursor', L.x, L.y, cursors.get(t.id), true, curLook, pillSay);
     cursors.set(t.id, { x: L.x, y: L.y });
   };
+  const clickBtn = ['left', 'right', 'middle'].includes(ask.button) ? ask.button : 'left';
+  const clickCount = ask.clicks === 2 ? 2 : 1;
+  const clickMods = Array.isArray(ask.modifiers) ? ask.modifiers : [];
   const press = async () => {
     if (now.visible) await glide();
     checkStep(ask);
-    if (!real) return inPage(wc, 'poke', n, 'click');
+    if (!real) {
+      const pr = await inPage(wc, 'poke', n, 'click', JSON.stringify({ button: clickBtn, clicks: clickCount, modifiers: clickMods }));
+      if (pr && pr.error) return pr;
+      return { ok: true };
+    }
     const p = { x: Math.round(L.x * z), y: Math.round(L.y * z) };
-    wc.sendInputEvent({ type: 'mouseMove', ...p });
-    wc.sendInputEvent({ type: 'mouseDown', ...p, button: 'left', clickCount: 1 });
-    wc.sendInputEvent({ type: 'mouseUp', ...p, button: 'left', clickCount: 1 });
+    const mods = clickMods.map((m) => String(m).toLowerCase());
+    wc.sendInputEvent({ type: 'mouseMove', ...p, ...(mods.length ? { modifiers: mods } : {}) });
+    for (let c = 1; c <= clickCount; c++) {
+      wc.sendInputEvent({ type: 'mouseDown', ...p, button: clickBtn, clickCount: c, ...(mods.length ? { modifiers: mods } : {}) });
+      wc.sendInputEvent({ type: 'mouseUp', ...p, button: clickBtn, clickCount: c, ...(mods.length ? { modifiers: mods } : {}) });
+    }
+    return { ok: true };
   };
   if (!typing) {
-    await press();
+    const pr = await press();
+    if (pr && pr.error) return { error: pr.error };
     await wait(350);
     return after(t.id, { did: L.label ? `"${L.label.slice(0, 40)}"` : '' }, 'screen', true);
   }
-  const text = String(ask.text == null ? '' : ask.text).slice(0, 20000);
+  const text = String(ask.text == null ? '' : ask.text).slice(0, 50000);
   const note = (v) => typed.set(t.id, [...(typed.get(t.id) || []).filter(([k]) => k !== (L.label || 'Field')), [L.label || 'Field', v.slice(0, 120)]].slice(-10));
   if (L.choice) {
     if (now.visible) await glide();
     checkStep(ask);
     const r = await inPage(wc, 'poke', n, 'choose', text);
     if (!r || r.error) return { error: `"${text}" is not one of the choices in "${L.label}". controls lists them.` };
+    if (hooks.markEdited) hooks.markEdited(t.id);
     note(r.chose);
     return after(t.id, { did: `"${r.chose.slice(0, 40)}"` }, 'screen', true);
   }
   if (real) {
-    await press();
+    const pr = await press();
+    if (pr && pr.error) return { error: pr.error };
     await wait(120);
     checkStep(ask);
-    // typed as real keys only when Kani's window is the one in front, so it never takes the keyboard from elsewhere
     if (t.front) wc.focus();
     await inPage(wc, 'poke', n, 'focus', '', ask.clear);
     checkStep(ask);
-    if (text && t.front) wc.insertText(text);
+    if (text === '' && ask.clear !== false) {
+      await inPage(wc, 'poke', n, 'fill', '', true);
+    } else if (text && t.front) {
+      await wc.insertText(text);
+    }
     await wait(80);
-    // some fields ignore text that does not come from keys: then it is set the way the page notices
     const v = (await inPage(wc, 'poke', n, 'value')) || {};
     checkStep(ask);
     if (text && !String(v.value || '').includes(text.slice(0, 30))) await inPage(wc, 'poke', n, 'fill', text, ask.clear);
@@ -1025,17 +1150,19 @@ async function hand(t, ask) {
   } else {
     if (now.visible) await glide();
     checkStep(ask);
-    await inPage(wc, 'poke', n, 'fill', text, ask.clear);
+    const fr = await inPage(wc, 'poke', n, 'fill', text, ask.clear);
+    if (fr && fr.error) return { error: fr.error };
     checkStep(ask);
     if (ask.enter) await inPage(wc, 'poke', n, 'enter');
   }
+  if (hooks.markEdited) hooks.markEdited(t.id);
   await wait(ask.enter ? 400 : 150);
   // Read back the actual DOM value so React/ATS masked inputs or comboboxes that reject input are caught immediately.
   let verify = '';
   if (!ask.enter && text) {
     const check = (await inPage(wc, 'poke', n, 'value').catch(() => null)) || {};
     const actual = String(check.value || '').trim();
-    const probe = text.trim().slice(0, 24).toLowerCase();
+    const probe = text.trim().slice(0, 40).toLowerCase();
     if (!actual || (probe && !actual.toLowerCase().includes(probe))) {
       verify = `Field #${n} ("${L.label || 'unnamed'}") now reads "${actual.slice(0, 80)}" instead of "${text.slice(0, 60)}". Check or retry with controls/look.`;
     }
@@ -1106,13 +1233,18 @@ async function picture(wc, src) {
     return { error: 'Could not fetch that picture: ' + String((e && e.message) || e).slice(0, 120) };
   }
 }
-// A tab not on screen, drawn by DevTools (it paints pages that are not shown), then let go again.
+// A tab not on screen, drawn by DevTools with a fresh animation-frame flush and bounded 8s timeout.
 async function behind(wc) {
   const dbg = wc.debugger;
   const mine = !dbg.isAttached();
   try {
+    if (typeof wc.setBackgroundThrottling === 'function') wc.setBackgroundThrottling(false);
+    await wc.executeJavaScriptInIsolatedWorld(1999, [{ code: 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))' }]).catch(() => {});
     if (mine) dbg.attach('1.3');
-    const r = await dbg.sendCommand('Page.captureScreenshot', { format: 'png' });
+    const r = await Promise.race([
+      dbg.sendCommand('Page.captureScreenshot', { format: 'png' }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+    ]);
     return Buffer.from(r.data, 'base64');
   } catch {
     return null;

@@ -55,13 +55,14 @@ function controls() {
     return p && /^(INPUT)$/.test(e.tagName) && shown(p) && p.getBoundingClientRect().width < 400 ? p : null;
   };
   const name = (e) => {
+    const isPw = e.tagName === 'INPUT' && (e.getAttribute('type') || '').toLowerCase() === 'password';
     let s = e.getAttribute('aria-label') || '';
     const by = e.getAttribute('aria-labelledby');
     const scope = e.getRootNode && e.getRootNode().getElementById ? e.getRootNode() : document; // ids are per root
     if (!s && by) s = by.split(/\s+/).map((id) => (scope.getElementById(id) || {}).innerText || '').join(' ');
     if (!s && e.labels && e.labels.length) s = [...e.labels].map((l) => l.innerText).join(' ');
     if (!s && /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) s = e.placeholder || e.title || e.name || '';
-    if (!s) s = said(e) || (e.tagName === 'INPUT' ? e.value : '') || e.title || e.alt || '';
+    if (!s) s = said(e) || (!isPw && e.tagName === 'INPUT' ? e.value : '') || e.title || e.alt || '';
     if (!s) {
       const img = e.querySelector('img[alt],svg title,[title]');
       s = img ? img.alt || img.textContent || img.title : '';
@@ -111,30 +112,39 @@ function controls() {
       addPointerControls(doc);
     }
   }
-  const all = candidates.filter((e) => !e.disabled && e.getAttribute('aria-disabled') !== 'true' && target(e));
-  // a span inside a button is the same press as the button: keep the outer one (fields always stay)
+  const all = candidates.filter((e) => target(e));
+  // a span inside a button is the same press as the button: keep the outer one (fields and real buttons always stay)
   const set = new Set(all);
+  const keepOwn = (e) => /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(e.tagName);
   const list = all.filter((e) => {
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) return true;
-    for (let p = up(e); p; p = up(p)) if (set.has(p) && !/^(INPUT|TEXTAREA|SELECT)$/.test(p.tagName)) return false;
+    for (let p = up(e); p; p = up(p)) {
+      if (set.has(p) && !/^(INPUT|TEXTAREA|SELECT)$/.test(p.tagName)) {
+        if (keepOwn(e) && !keepOwn(p)) return true;
+        return false;
+      }
+    }
     return true;
-  }).slice(0, 300);
+  }).slice(0, 600);
   const map = (window.__kaniMap = window.__kaniMap || new Map());
+  const elemIds = (window.__kaniElemIds = window.__kaniElemIds || new WeakMap());
   for (const [id, el] of map) {
     const doc = el.ownerDocument;
     if (!el.isConnected || (doc !== document && doc.defaultView?.frameElement?.contentDocument !== doc)) map.delete(id);
   }
   let seq = window.__kaniSeq || 0;
   const items = list.map((e) => {
-    let id = Number(e.getAttribute('data-kani-id')) || 0;
-    if (!id || (map.has(id) && map.get(id) !== e)) {
+    let id = elemIds.get(e) || 0;
+    if (!id || map.get(id) !== e) {
       id = ++seq;
+      elemIds.set(e, id);
       try { e.setAttribute('data-kani-id', String(id)); } catch {}
     }
     map.set(id, e);
     const r = target(e).getBoundingClientRect();
     const k = kind(e);
     const it = { n: id, kind: k, name: name(e), where: r.bottom < 0 ? 'above' : r.top > innerHeight ? 'below' : '' };
+    if (e.disabled || e.getAttribute('aria-disabled') === 'true') it.disabled = true;
     if (e.ownerDocument !== document) {
       const frame = e.ownerDocument.defaultView.frameElement;
       const box = frame.getBoundingClientRect();
@@ -160,7 +170,7 @@ function controls() {
       it.options = [...e.options].slice(0, 15).map((o) => tidy(o.text)).filter(Boolean);
       if (e.options.length > 15) it.options.push('and ' + (e.options.length - 15) + ' more');
     }
-    if (k === 'file field') it.value = e.files && e.files[0] ? e.files[0].name : '';
+    if (k === 'file field') it.value = e.files && e.files.length ? [...e.files].map((f) => f.name).join(', ') : '';
     if (e.getAttribute('aria-expanded')) it.open = e.getAttribute('aria-expanded') === 'true';
     if (e.required || e.getAttribute('aria-required') === 'true') it.required = true;
     if (k === 'checkbox' || k === 'radio') {
@@ -186,7 +196,7 @@ function controls() {
   // one name per document (Kani's world keeps it until the page is replaced), so the door can tell "the same page,
   // changed" from "another page" and answer an action with only what changed
   const doc = (window.__kaniDoc = window.__kaniDoc || Math.random().toString(36).slice(2));
-  return { items, frames, more: all.length > 300, doc };
+  return { items, frames, more: all.length > 600, doc };
 }
 
 // Finds number n again, scrolls it on screen, and says where its middle is, what it is, whether something covers it,
@@ -204,38 +214,67 @@ function locate(n) {
   const doc = e.ownerDocument;
   const frame = doc === document ? null : doc.defaultView?.frameElement;
   if (doc !== document && (!frame?.isConnected || frame.contentDocument !== doc)) return { error: 'gone' };
+  const holds = (a, b) => {
+    for (let n = b; n; n = n.assignedSlot || n.parentNode || n.host) if (n === a) return true;
+    return false;
+  };
+  const isKaniOverlay = (h) => !!(h && /^(KANI-CURSOR|KANI-ASK|KANI-RINGS)$/i.test(h.tagName || ''));
+  const mine = (h) => !!h && (holds(at, h) || holds(e, h) || (h.tagName === 'LABEL' && h.control === e) || (h.closest && h.closest('label') && h.closest('label').control === e));
+  const deepHit = (px, py) => {
+    const stack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(px, py) : [doc.elementFromPoint(px, py)].filter(Boolean);
+    let hit = stack.find((el) => !isKaniOverlay(el)) || null;
+    for (let i = 0; hit && hit.shadowRoot && i < 20; i++) {
+      const inner = hit.shadowRoot.elementFromPoint(px, py);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  const pickPoint = () => {
+    const r = at.getBoundingClientRect();
+    const pts = [
+      [r.left + Math.min(r.width / 2, 60), r.top + r.height / 2],
+      [r.left + r.width / 2, r.top + r.height / 2],
+      [r.left + Math.min(r.width - 4, 16), r.top + r.height / 2],
+      [r.left + r.width / 2, r.top + Math.max(4, r.height * 0.25)],
+      [r.left + r.width / 2, r.top + Math.min(r.height - 4, r.height * 0.75)],
+    ];
+    let firstHit = null;
+    for (const [px, py] of pts) {
+      if (px < 0 || py < 0 || px > innerWidth || py > innerHeight) continue;
+      const h = deepHit(px, py);
+      if (!firstHit) firstHit = h;
+      if (mine(h)) return { r, x: px, y: py, hit: h, ok: true };
+    }
+    return { r, x: pts[0][0], y: pts[0][1], hit: firstHit, ok: false };
+  };
   let r = at.getBoundingClientRect();
-  if (frame || r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+  if (frame || r.top < 72 || r.bottom > innerHeight - 72 || r.left < 0 || r.right > innerWidth) {
     at.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-    r = at.getBoundingClientRect();
   }
-  // long things (a whole row that is a link) are pressed near their words, not in the empty middle
-  const x = r.left + Math.min(r.width / 2, 60);
-  const y = r.top + r.height / 2;
-  // Inside open shadow roots the document only names the outermost host: asked on down to the thing itself, and
-  // "is this inside that" follows the page as drawn (out of a root to its host, from a slotted part to its slot).
-  // Without both, everything in a root looked covered by its own host.
-  let hit = doc.elementFromPoint(x, y);
+  let probe = pickPoint();
+  if (!probe.ok) {
+    at.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    probe = pickPoint();
+  }
+  r = probe.r;
+  const x = probe.x;
+  const y = probe.y;
+  const hit = probe.hit;
   const box = frame?.getBoundingClientRect();
   const sx = frame ? box.width / frame.offsetWidth : 1;
   const sy = frame ? box.height / frame.offsetHeight : 1;
   const dx = frame ? box.left + frame.clientLeft * sx : 0;
   const dy = frame ? box.top + frame.clientTop * sy : 0;
-  if (frame && (!hit || document.elementFromPoint(dx + x * sx, dy + y * sy) !== frame))
-    return { error: 'The embedded control is covered or outside the page.' };
-  for (let i = 0; hit && hit.shadowRoot && i < 20; i++) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === hit) break;
-    hit = inner;
+  if (frame) {
+    const outerStack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(dx + x * sx, dy + y * sy) : [document.elementFromPoint(dx + x * sx, dy + y * sy)].filter(Boolean);
+    const outerHit = outerStack.find((el) => !isKaniOverlay(el));
+    if (!hit || outerHit !== frame) return { error: 'The embedded control is covered or outside the page.' };
   }
-  const holds = (a, b) => {
-    for (let n = b; n; n = n.assignedSlot || n.parentNode || n.host) if (n === a) return true;
-    return false;
-  };
-  const mine = (h) => !h || holds(at, h) || holds(h, at) || holds(e, h) || (h.tagName === 'LABEL' && h.control === e) || (h.closest && h.closest('label') && h.closest('label').control === e);
-  const label = tidy(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || e.innerText || e.value || e.placeholder || e.title || '').slice(0, 80);
-  const tag = e.tagName;
   const type = (e.getAttribute('type') || '').toLowerCase();
+  const isPw = e.tagName === 'INPUT' && type === 'password';
+  const label = tidy(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || e.innerText || (!isPw ? e.value : '') || e.placeholder || e.title || '').slice(0, 80);
+  const tag = e.tagName;
   const field = (tag === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file'].includes(type)) || tag === 'TEXTAREA' || e.isContentEditable || /^(textbox|searchbox|combobox)$/.test(e.getAttribute('role') || '');
   // a search box sends nothing anyone else sees: its form is never asked about
   const form = e.form || e.closest('form');
@@ -253,6 +292,7 @@ function locate(n) {
     label,
     tag,
     field,
+    disabled: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'),
     choice: tag === 'SELECT',
     combobox: (e.getAttribute('role') || '').toLowerCase() === 'combobox' || !!e.closest('.select__control, [class*="select__control"]'),
     toggleable: type === 'checkbox' || type === 'radio' || /^(checkbox|radio|switch)$/.test(e.getAttribute('role') || ''),
@@ -262,7 +302,7 @@ function locate(n) {
     value: field && type !== 'password' ? tidy(e.isContentEditable ? e.innerText : e.value).slice(0, 120) : '',
     risky,
     enterSends: field && !!form && !searchy(form) && tag !== 'TEXTAREA',
-    covered: mine(hit) ? '' : tidy(hit.getAttribute('aria-label') || hit.innerText || hit.tagName).slice(0, 60),
+    covered: probe.ok ? '' : hit ? tidy(hit.getAttribute('aria-label') || hit.innerText || hit.tagName).slice(0, 60) : 'outside viewport',
     // what the form would send, so Sean says yes to the words and not only to a button (never a password)
     sends: form && !searchy(form) ? sent(form) : [],
   };
@@ -423,8 +463,30 @@ function poke(n, how, text, clear) {
   const e = (window.__kaniMap && window.__kaniMap.get(n)) || document.querySelector('[data-kani-id="' + n + '"]');
   if (!e || !e.isConnected) return { error: 'gone' };
   if (how === 'click') {
+    const opts = text && typeof text === 'string' && text.startsWith('{') ? JSON.parse(text) : {};
     const at = e.labels && getComputedStyle(e).opacity < 0.05 ? e.labels[0] || e : e;
-    at.click();
+    const r = at.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const btn = opts.button === 'right' ? 2 : opts.button === 'middle' ? 1 : 0;
+    const mods = Array.isArray(opts.modifiers) ? opts.modifiers : [];
+    const ev = {
+      bubbles: true, cancelable: true, button: btn, buttons: btn === 2 ? 2 : 1, clientX: cx, clientY: cy, view: window,
+      shiftKey: mods.includes('Shift'), ctrlKey: mods.includes('Control'), altKey: mods.includes('Alt'), metaKey: mods.includes('Meta'),
+    };
+    at.dispatchEvent(new PointerEvent('pointerover', ev));
+    at.dispatchEvent(new MouseEvent('mouseover', ev));
+    const count = opts.clicks === 2 ? 2 : 1;
+    for (let i = 1; i <= count; i++) {
+      at.dispatchEvent(new PointerEvent('pointerdown', { ...ev, detail: i }));
+      at.dispatchEvent(new MouseEvent('mousedown', { ...ev, detail: i }));
+      if (typeof at.focus === 'function') try { at.focus({ preventScroll: true }); } catch {}
+      at.dispatchEvent(new PointerEvent('pointerup', { ...ev, buttons: 0, detail: i }));
+      at.dispatchEvent(new MouseEvent('mouseup', { ...ev, buttons: 0, detail: i }));
+      if (btn === 0) at.click();
+      else if (btn === 2) at.dispatchEvent(new MouseEvent('contextmenu', { ...ev, buttons: 0, detail: i }));
+    }
+    if (count === 2 && btn === 0) at.dispatchEvent(new MouseEvent('dblclick', { ...ev, buttons: 0, detail: 2 }));
     return { ok: true };
   }
   if (how === 'focus') {
@@ -444,17 +506,38 @@ function poke(n, how, text, clear) {
     return { ok: act === e || e.contains(act) };
   }
   if (how === 'fill') {
-    // set the way a framework (React and the like) notices: the browser's own setter, then input and change
+    // Full focus -> value update -> InputEvent + change + optional blur so React/Formik/Angular/App Store Connect Save buttons always activate.
+    const next = String(text == null ? '' : text);
+    try { e.focus({ preventScroll: true }); } catch {}
     if (e.isContentEditable) {
-      e.focus();
-      if (clear !== false) e.textContent = '';
-      e.textContent += text;
+      if (clear !== false) {
+        const r = document.createRange();
+        r.selectNodeContents(e);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+        try { document.execCommand('delete', false); } catch { e.textContent = ''; }
+      }
+      let inserted = false;
+      if (next) {
+        try { inserted = document.execCommand('insertText', false, next); } catch {}
+      }
+      if (next && !inserted) e.textContent = (clear !== false ? '' : e.textContent) + next;
     } else {
       const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, (clear !== false ? '' : e.value) + text);
+      const val = (clear !== false ? '' : e.value) + next;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, val);
     }
-    e.dispatchEvent(new Event('input', { bubbles: true }));
+    try {
+      e.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: next ? 'insertText' : 'deleteContentBackward', data: next || null }));
+    } catch {
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     e.dispatchEvent(new Event('change', { bubbles: true }));
+    // Trigger blur/focusout so frameworks that validate on blur (e.g. App Store Connect URL/contact modals) enable Save immediately.
+    try {
+      e.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      e.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+    } catch {}
     return { ok: true };
   }
   if (how === 'value') return { value: String(e.isContentEditable ? e.innerText : e.value || '') };
@@ -462,7 +545,11 @@ function poke(n, how, text, clear) {
     const want = String(text).replace(/\s+/g, ' ').trim().toLowerCase();
     const opts = [...e.options];
     const tidy = (o) => o.text.replace(/\s+/g, ' ').trim().toLowerCase();
-    const o = opts.find((o) => tidy(o) === want) || opts.find((o) => tidy(o).startsWith(want)) || opts.find((o) => tidy(o).includes(want)) || opts.find((o) => o.value.toLowerCase() === want);
+    const o =
+      opts.find((o) => tidy(o) === want) ||
+      opts.find((o) => String(o.value || '').trim().toLowerCase() === want) ||
+      opts.find((o) => tidy(o).startsWith(want)) ||
+      (() => { const m = opts.filter((o) => tidy(o).includes(want)); return m.length === 1 ? m[0] : m.find((x) => new RegExp('(^|\\b|\\$)' + want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\b|$)', 'i').test(tidy(x))) || m[0]; })();
     if (!o) return { error: 'no such option' };
     e.value = o.value;
     e.dispatchEvent(new Event('input', { bubbles: true }));
@@ -473,8 +560,13 @@ function poke(n, how, text, clear) {
     const data = JSON.parse(String(text || '{}'));
     const findFileInput = (el) => {
       if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'file') return el;
+      const forId = el.getAttribute && el.getAttribute('for');
+      if (forId) {
+        const byFor = document.getElementById(forId);
+        if (byFor && byFor.tagName === 'INPUT' && (byFor.type || '').toLowerCase() === 'file') return byFor;
+      }
       let cur = el;
-      for (let i = 0; i < 4 && cur; i++, cur = cur.parentElement) {
+      for (let i = 0; i < 6 && cur; i++, cur = cur.parentElement) {
         const hit = cur.querySelector && cur.querySelector('input[type="file"]');
         if (hit) return hit;
       }
@@ -482,16 +574,81 @@ function poke(n, how, text, clear) {
     };
     const input = findFileInput(e);
     if (!input) return { error: 'no file input found near control' };
-    const bin = atob(data.b64 || '');
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const file = new File([bytes], data.name || 'file', { type: data.mime || 'application/octet-stream' });
+    const entries = Array.isArray(data.files) ? data.files : [{ name: data.name, mime: data.mime, b64: data.b64 }];
     const dt = new DataTransfer();
-    dt.items.add(file);
+    if (data.append && input.files && input.files.length) {
+      for (const existing of input.files) dt.items.add(existing);
+    }
+    const names = [];
+    for (const item of entries) {
+      const bin = atob(item.b64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], item.name || 'file', { type: item.mime || 'application/octet-stream' });
+      dt.items.add(file);
+      names.push(file.name);
+    }
     input.files = dt.files;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, name: file.name, count: input.files.length };
+    return { ok: true, name: names.join(', '), count: input.files.length };
+  }
+  if (how === 'drag') {
+    const toN = Math.round(Number(text));
+    const dest = (window.__kaniMap && window.__kaniMap.get(toN)) || document.querySelector('[data-kani-id="' + toN + '"]');
+    if (!dest || !dest.isConnected) return { error: 'target control gone' };
+    e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    dest.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const a = e.getBoundingClientRect();
+    const b = dest.getBoundingClientRect();
+    const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2;
+    const x2 = b.left + b.width / 2, y2 = b.top + b.height / 2;
+    const dt = new DataTransfer();
+    const mk = (x, y, btns) => ({ bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: btns, view: window });
+    e.dispatchEvent(new PointerEvent('pointerdown', mk(x1, y1, 1)));
+    e.dispatchEvent(new MouseEvent('mousedown', mk(x1, y1, 1)));
+    try { e.dispatchEvent(new DragEvent('dragstart', { ...mk(x1, y1, 1), dataTransfer: dt })); } catch {}
+    for (let i = 1; i <= 4; i++) {
+      const mx = x1 + ((x2 - x1) * i) / 4;
+      const my = y1 + ((y2 - y1) * i) / 4;
+      const tEl = document.elementFromPoint(mx, my) || dest;
+      tEl.dispatchEvent(new PointerEvent('pointermove', mk(mx, my, 1)));
+      tEl.dispatchEvent(new MouseEvent('mousemove', mk(mx, my, 1)));
+      try { tEl.dispatchEvent(new DragEvent('dragover', { ...mk(mx, my, 1), dataTransfer: dt })); } catch {}
+    }
+    try { dest.dispatchEvent(new DragEvent('drop', { ...mk(x2, y2, 0), dataTransfer: dt })); } catch {}
+    dest.dispatchEvent(new PointerEvent('pointerup', mk(x2, y2, 0)));
+    dest.dispatchEvent(new MouseEvent('mouseup', mk(x2, y2, 0)));
+    try { e.dispatchEvent(new DragEvent('dragend', { ...mk(x2, y2, 0), dataTransfer: dt })); } catch {}
+    return { ok: true };
+  }
+  if (how === 'scrollControl') {
+    const cfg = JSON.parse(String(text || '{}'));
+    if (cfg.dir === 'into_view') {
+      e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      return { ok: true, at: 50 };
+    }
+    let box = e;
+    while (box && box !== document.body && box !== document.documentElement) {
+      const st = getComputedStyle(box);
+      const canY = box.scrollHeight - box.clientHeight > 20 && /auto|scroll/.test(st.overflowY);
+      const canX = box.scrollWidth - box.clientWidth > 20 && /auto|scroll/.test(st.overflowX);
+      if ((/left|right/.test(cfg.dir) && canX) || (!/left|right/.test(cfg.dir) && canY)) break;
+      box = box.parentElement;
+    }
+    if (!box || box === document.body) box = document.scrollingElement || document.documentElement;
+    const amt = Math.max(0.1, Math.min(20, Number(cfg.amount) || 1));
+    if (cfg.dir === 'left' || cfg.dir === 'right') {
+      const w = box === document.scrollingElement ? innerWidth : box.clientWidth;
+      box.scrollTo({ left: box.scrollLeft + (cfg.dir === 'left' ? -1 : 1) * w * 0.5 * amt, behavior: 'instant' });
+      const maxX = box.scrollWidth - w;
+      return { ok: true, at: maxX > 0 ? Math.round((box.scrollLeft / maxX) * 100) : 100 };
+    }
+    const h = box === document.scrollingElement ? innerHeight : box.clientHeight;
+    const to = cfg.dir === 'top' ? 0 : cfg.dir === 'bottom' ? box.scrollHeight : box.scrollTop + (cfg.dir === 'up' ? -1 : 1) * h * 0.45 * amt;
+    box.scrollTo({ top: to, behavior: 'instant' });
+    const maxY = box.scrollHeight - h;
+    return { ok: true, at: maxY > 0 ? Math.round((box.scrollTop / maxY) * 100) : 100 };
   }
   if (how === 'openCombo') {
     const container =
@@ -595,23 +752,25 @@ function poke(n, how, text, clear) {
     return { ok: true, chose: hit.text };
   }
   if (how === 'enter') {
-    const opt = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
-    e.dispatchEvent(new KeyboardEvent('keydown', opt));
+    try { e.focus({ preventScroll: true }); } catch {}
+    const opt = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    const down = e.dispatchEvent(new KeyboardEvent('keydown', opt));
+    e.dispatchEvent(new KeyboardEvent('keypress', opt));
     e.dispatchEvent(new KeyboardEvent('keyup', opt));
-    if (e.form && typeof e.form.requestSubmit === 'function') e.form.requestSubmit();
+    if (down && e.tagName === 'INPUT' && e.form && typeof e.form.requestSubmit === 'function') e.form.requestSubmit();
     return { ok: true };
   }
   return { error: 'unknown' };
 }
 
 // Whether the page wants Sean to sign in (a password field on screen), and whether Esc was pressed on it.
-function status() {
+function status(consume) {
   const pw = [...document.querySelectorAll('input[type=password]')].some((e) => {
     const r = e.getBoundingClientRect();
     return r.width > 1 && r.height > 1 && r.bottom > 0 && r.top < innerHeight && getComputedStyle(e).visibility !== 'hidden';
   });
   const stop = window.__kaniStop || ''; // 'halt' (the Stop button) or 'esc'
-  window.__kaniStop = false;
+  if (consume) window.__kaniStop = false;
   return { signIn: pw, stop };
 }
 
